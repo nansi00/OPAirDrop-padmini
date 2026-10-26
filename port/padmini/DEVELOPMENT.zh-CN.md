@@ -253,49 +253,74 @@ service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh sta
 
 ## 九、未完成事项
 
-### P0 — 广播会在会话中途失效（当前最影响可用性）
+### P0 — 息屏会杀掉接收广播，且不会自愈（当前最影响可用性）
 
-**现象**：`control.sh start` 之后 `mDNS advertising: true`，维持十几秒到几分钟后变 `false`，且不再恢复。此时 iPhone 看不到本机。
-
-**证据**：
+**已确认的根因（两次独立复现）**：**屏幕关闭**会让 mosey 释放 `ReceiveProvider` 上下文，
+`isDiscoveryActive` 与 `isReceiveActive` 双双变为 `false`，mDNS 广播随之停止。此后**亮屏也不恢复**。
 
 ```
-Context[clientName=ReceiveProvider]:
-    isDiscoveryActive=false
-    isReceiveActive=false      ← 接收会话本身失活
-Receive provider mDNS advertising: false
-OPAIRSHARE_DISCOVERY nativeRegistered=0 nativeMode=0 bridgeWanted=1 targets=0
-debug.opairshare.receive.ready = 1     ← 属性仍是 1
+00:28:30  adv=1（被手动重建后）
+00:29:43  screen_toggled=0  熄屏
+00:32:44  adv=0  screen=Dozing  ReceiveProvider: isDiscoveryActive=false isReceiveActive=false
 ```
+
+关键点：**不是进程被杀**。事件日志显示该时段没有任何 `am_kill`：
+
+```
+10-27 00:26:33 am_kill [.. com.google.android.mosey,200,stop .. due to from pid 15599,196880]   ← 这是我自己 force-stop 造成的
+```
+
+**为什么亮屏不自愈**：`ui-lifecycle.sh` 主循环里，UI 会话只在**标记文件不存在时**才创建：
+
+```sh
+if [ "$foreground" = open ] || [ "$receive_eligible" = 1 ]; then
+    if [ ! -e "$STATE/ui-session" ]; then        # ← 只在标记缺失时重建
+        ... coex-session.sh prepare ... provider.sh ensure ...
+        boot_id > "$STATE/ui-session"            # ← 写上就永不失效
+```
+
+息屏销毁 UI、上下文失活，但 `ui-session` 标记存活，于是循环认为会话仍在、再也不重建。
+`control.sh start` 之所以有效，是因为 `passive_ui_baseline` → `restore_session_wifi` 里有
+`rm -f "$STATE/ui-session"`（`control.sh:70`），顺手把标记清掉了。重启之所以有效，是因为
+`retire_old_ui_state()` 会把跨启动周期的 `ui-session` 移走。
 
 **已验证无效的三条**（都实测过，别重复试）：
 
 | 尝试 | 结果 |
 | --- | --- |
 | 单独把 `debug.opairshare.receive.ready` 做 0→1 下降沿 | 20 秒内广播不恢复。失活发生在 mosey 的 controller 上下文层，不在属性层 |
-| `am force-stop` + `provider.sh ensure` | provider 换成了新 pid（`PROVIDER_READY pid=15740`），`adv` 仍为 0，40 秒内不恢复 |
-| 只跑 `provider.sh ensure`（服务还在时） | `ensure` 只判断"服务是否存在"，服务在就什么都不做 |
+| `am force-stop` + `provider.sh ensure`（播完广播仍在的旧 provider） | 换成新 pid（15740 / 13612 两次），`adv` 仍为 0，40 秒内不恢复 |
+| 只跑 `provider.sh ensure` | 它只判断"服务是否存在"，服务在就什么都不做 |
 
-**已证实有效，但慢且脆弱**：杀掉 supervisor 再 `control.sh start`（即 `_dev/restart-session.sh`），
-广播会回来，但**实测需要约 48 秒**（`agent` 侧采样 `t=0s adv=0` → `t=48s adv=1`）。
+**已验证有效，但慢**：删掉 `$STATE/ui-session` 后再 `control.sh start`，广播恢复，**实测 63 秒**。
 
-**其中最关键的一条时序线索**：`receive-session.sh ready)` 的 bounce 是先
-`setprop ... 0` → `sleep 4` → `setprop ... 1`。而 mosey 只在**上下文创建的那一刻**读一次这个属性，
-如果 provider 正好在那 4 秒窗口内启动，它读到的是 0，于是永远不会广播 ——
-这同时解释了"为什么 force-stop+ensure 失败"和"为什么恢复要几十秒"。
-`[port-B]` 当初加这个 4 秒 gap 是为了绕开 provider 自己的 15 秒重试门，
-但它顺带把"置位时机"和"启动时机"耦合在了一起。
+**已尝试但失败的修复（已回滚，勿直接复用）**：给 `ui-lifecycle.sh` 加 `[port-J]` 看门狗，
+在亮屏且 `mDNS advertising: false` 连续 3 个采样后 `rm -f "$STATE/ui-session"` 触发重建。
+检测**生效**（日志出现 `Receive context lost while awake; invalidating ui-session for rebuild`），
+但**重建没有完成**：`ui-session` 被删掉后一直没被重建，广播 184 秒未恢复。
+当时日志里有 `COEX_WIFI_SUSPENDED reason=wifi_disconnected` 反复出现（STA 已断），
+无法区分是"重建路径本身失败"还是"Wi-Fi 断开导致 `receive_eligible` 掉到 0"。
+**下一步必须先在一个 Wi-Fi 稳定连接、且 `adv` 已知为真的环境里重做这个实验**，
+并同时打印 `receive_eligible`、`foreground`、`coex_recover` 三个分支条件，才能定位卡在哪一步。
 
-**因此修复方向必须同时处理两件事**：
+**产品层面的现实**：当前接收广播只在**亮屏**期间有效。
+因此真正的解决方案有两条，代价差异很大：
 
-1. **时序**：让 provider 启动时读到的 `ready` 一定是 1。可选做法是把 bounce 改成"先置 1 再补一次 0→1"
-   的收敛式重试，或在 provider 起来之后由 supervisor 补一次显式置 1 再触发一次上下文重建。
-2. **触发**：`ui-lifecycle.sh` 的 tick 里加**状态驱动**的失活看门狗 —— 检测
-   `isDiscoveryActive=false && isReceiveActive=false` 且 `receive_wanted=1`，连续 2 个 tick 成立则执行重建，
-   并限速（≥60 秒一次）避免 churn。**不能做成 pid 驱动**：当前 bounce 就是 pid 驱动的，pid 不变永远不会再触发，
-   这正是"广播灭了就再也不回来"的直接原因。
+1. **保活**：在"接收常驻"时持有 partial wakelock 或 `svc power stayon true`，
+   让屏幕不灭 —— 简单、立刻可用，代价是耗电与屏幕常亮。
+2. **治本**：让 mosey 在息屏时也保留接收上下文（需要找到其内部开关，或改 smali）。
+   在拿到这条之前，任何"看门狗重建"方案都要先解决"重建路径为什么没跑完"。
 
-恢复延迟要按"几十秒"来设计超时与用户提示，不要假设秒级。
+**调试注意**：`ps | grep ui-lifecycle` 查不到它（进程名是 `sh`）；
+`[ -d /proc/$(cat supervisor.pid) ]` 在 pid 文件为空时会因为 `-d /proc/` 为真而**假阳性**，
+必须先判空。
+
+**补充线索（尚未证实）**：`receive-session.sh ready)` 的 bounce 是 `setprop 0` → `sleep 4` → `setprop 1`，
+而 mosey 只在**上下文创建那一刻**读一次该属性。provider 若在这 4 秒窗口内启动，读到 0 就不会广播。
+`[port-B]` 加这 4 秒是为了绕开 provider 自己的 15 秒重试门，但顺带把"置位时机"与"启动时机"耦合了。
+这条能解释"轻量重建为什么失败"，但**不能**解释"亮屏不自愈"（后者已由 ui-session 标记永不失效解释）。
+重做实验时要单独验证它，不要与标记问题混在一起。
+
 
 ### P1 — 吞吐上限
 
