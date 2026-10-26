@@ -238,6 +238,59 @@ service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh sta
 
 ---
 
+## 七点五、干净安装流程（含必须两次重启）
+
+实测通过的完整流程：
+
+```bash
+# 0. 推送发行包并校验传输
+adb push OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip /data/local/tmp/opairshare-v2.zip
+adb shell 'su -c "sha256sum /data/local/tmp/opairshare-v2.zip"'   # 对比发布页的哈希
+
+# 1. 卸载旧模块（会执行 uninstall.sh：control.sh stop + callback.sh restore）
+adb shell 'su -c "/data/adb/ksud module uninstall opairshare"'
+adb reboot          # 必须重启，KSU 在此步真正移除并还原原厂驱动
+
+# 2. 清状态目录（uninstall.sh 不删它）
+adb shell 'su -c "rm -rf /data/adb/opairshare"'
+
+# 3. 安装
+adb shell 'su -c "/data/adb/ksud module install /data/local/tmp/opairshare-v2.zip"'
+adb reboot          # 第一次重启：应用模块、挂载 system 覆盖
+
+# 4. 再重启一次
+adb reboot          # 第二次重启：LSPosed/OShare 作用域与回调 APK 挂载才真正生效
+```
+
+**为什么必须两次重启**：第一次重启后 `ksud` 只完成了模块目录迁移与 system 覆盖，
+`install-oshare.sh` 配置的 LSPosed 作用域和 `callback.sh` 挂载的回调 APK 还没生效。
+只重启一次时的典型现象是：`PAS accepting=1`、`ReceiveProvider isReceiveActive=true`，
+但 `mDNS advertising: false` 且怎么重建都不亮。第二次重启后 **16 秒内**广播即亮起。
+
+**验收判据**（全部满足才算装好）：
+
+```
+module          = <目标版本>
+标志位           = 无 disabled / restoring / startup-incomplete
+supervisor      = 进程存活，supervisor-ready 的 pid 一致
+mosey           = 未被禁用，Receive provider mDNS advertising: true
+driver          = accepting=1 freq=5745, armed=1 fault=0, slot created=1 mapped=1
+ba/agg          = setup_failed=0，aggregates 在增长
+flow            = errors=0
+wifi            = 有 IP（若为空见下面的坑）
+```
+
+**踩坑**：`customize.sh` 里是 `ui_print "- OPAirDrop v$(sed ... version=)..."`，
+而 `module.prop` 的 `version` 字段本身带了 `v` 前缀，安装日志会显示成 `vv2.0.0-padmini`。
+纯显示问题，不影响功能；下次发版把 `version=` 里那个 `v` 去掉即可。
+
+**踩坑**：干净安装本身不会修复 Wi-Fi 的 `DISABLED_AUTH_FAILURE` 状态（AOSP 在多次认证失败后
+会把该网络停止自动连接）。`cmd wifi` 没有重置该状态的子命令，只能在系统设置里点一下该网络重新连接。
+若 `advertising` 在 Wi-Fi 断开时变成 false 是预期的：`coex_wifi_read()` 会把 class 判成 `disconnected/disabled`，
+supervisor 随即 suspend 会话（`COEX_WIFI_SUSPENDED reason=wifi_disabled`）。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
