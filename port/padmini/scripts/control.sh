@@ -215,6 +215,10 @@ activate_provider() {
     owner=$(cat "$STATE/supervisor.pid" 2>/dev/null || true)
     if pid_is "$owner" 'ui-lifecycle.sh';then return 0;fi
     retire_old_ui_state || return 8
+    # [port-G] Force one advertising republish on every (re)activation. mosey
+    # keeps its provider pid when Wi-Fi is toggled but drops advertising, and the
+    # pid-keyed bounce in receive-session.sh would then never fire again.
+    rm -f "$STATE/receive-published-pid"
     passive_ui_baseline || return $?
     /system/bin/sh "$MODDIR/bin/callback-bootstrap.sh" || return $?
     passive_ui_baseline || return $?
@@ -303,7 +307,7 @@ case "${1:-status}" in
             passthru_ndi_fw_authorize=0 passthru_awdl_wmi_raw=1 \
             passthru_awdl_target_mac="" passthru_awdl_target_auto=1 passthru_awdl_target_enable=1 passthru_awdl_target_auth=2 \
             passthru_native_data_rx=1 passthru_awdl_backpressure=1 passthru_awdl_raw_rx=1 passthru_awdl_rate_mbps=54 \
-            passthru_awdl_host_seq=1 passthru_awdl_rx_dedup=1 passthru_awdl_attempts=3 passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 passthru_sta_coexist=3 passthru_sta_regular_rx=1 passthru_sta_action_rx=1 passthru_pas_discovery_actions=1 $turbo_args
+            passthru_awdl_host_seq=1 passthru_awdl_rx_dedup=1 passthru_awdl_attempts=3 passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 passthru_sta_coexist=0 passthru_sta_regular_rx=1 passthru_sta_action_rx=1 passthru_pas_discovery_actions=1 $turbo_args
         rmmod mac80211
         boot_id > "$STATE/mac-swapped"
         insmod "$MODDIR/payload/kernel/mac80211.ko"

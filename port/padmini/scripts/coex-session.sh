@@ -59,8 +59,22 @@ case "${1:-status}" in
         mv "$S.preparing" "$S"
         # Snapshot is committed before the first mutation. Failed writes retain it.
         setprop debug.op13.discovery "$policy"
+        # [port-I] The injected DiscoveryPolicy reads debug.opairshare.discovery
+        # only, while the module historically set debug.op13.discovery. Publish
+        # both so the policy's enabled() check can ever be true.
+        setprop debug.opairshare.discovery "$policy"
         echo "$mode" > "$P/passthru_sta_coexist"
-        echo Y > "$P/passthru_awdl_allow_concurrent"
+        # [port-H] Only bypass the policy_mgr concurrency gate when there is no
+        # STA to protect. With a STA present the gate must run, otherwise
+        # policy_mgr never registers the STA/PAS pair. Without a STA the gate
+        # would refuse the PAS outright and AirDrop would not start at all,
+        # which is the normal no-Wi-Fi mode.
+        case "$class" in
+            disconnected|disabled)
+                echo Y > "$P/passthru_awdl_allow_concurrent";;
+            *)
+                echo N > "$P/passthru_awdl_allow_concurrent";;
+        esac
         echo Y > "$P/passthru_mgmt_home_channel"
         # Keep the selected fast profile across channels/bands.
         echo "COEX_UI_PREPARED frequency=$freq class=$class scope=$scope policy=$policy mode=$mode"

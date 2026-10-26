@@ -1064,8 +1064,17 @@ QDF_STATUS cm_connect_start_ind(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 	}
 
+	/*
+	 * OPAirShare (padmini): the auxiliary monitor vdev that the Passthru
+	 * session needs shows up here as STA + MON concurrency, so every STA
+	 * connect was rejected while AWDL was armed and the pad lost Wi-Fi.
+	 * The STA/PAS pair is already approved at PAS start by
+	 * policy_mgr_allow_concurrency(), and the local-packet-capture escape
+	 * hatch above proves this is not a hardware limit.
+	 */
 	if (!wlan_dp_is_local_pkt_capture_active(psoc) &&
-	    policy_mgr_is_sta_mon_concurrency(psoc))
+	    policy_mgr_is_sta_mon_concurrency(psoc) &&
+	    !policy_mgr_opairshare_sta_coexist_enabled())
 		return QDF_STATUS_E_NOSUPPORT;
 
 	rso_cfg = wlan_cm_get_rso_config(vdev);
