@@ -1991,6 +1991,13 @@ static int wma_get_obj_mgr_peer_type(tp_wma_handle wma, uint8_t vdev_id,
 		obj_peer_type = WLAN_PEER_IBSS;
 	} else if (wma->interfaces[vdev_id].type == WMI_VDEV_TYPE_NDI) {
 		obj_peer_type = WLAN_PEER_NDP;
+	} else if (wma->interfaces[vdev_id].type ==
+		   WMI_VDEV_TYPE_WIFI_PASSTHRU) {
+		/* OPAirShare: the PAS vdev uses the passthru type (0x9), which this
+		 * mapping never handled, so every AWDL target peer create returned
+		 * "Invalid obj peer type": no peer, no ADDBA, no A-MSDU.
+		 */
+		obj_peer_type = WLAN_PEER_NDP;
 	} else {
 		wma_err("Couldn't find peertype for type %d and sub type %d",
 			 wma->interfaces[vdev_id].type,

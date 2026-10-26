@@ -1116,9 +1116,13 @@ int opairshare_pas_flow_queue_control(struct net_device *dev, unsigned int actio
 		return -EINVAL;
 	adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	if (!adapter || adapter->magic != WLAN_HDD_ADAPTER_MAGIC ||
-	    adapter->dev != dev || adapter->device_mode != QDF_PASSTHRU_MODE ||
-	    dev->real_num_tx_queues != NUM_TX_QUEUES)
+	    adapter->dev != dev || adapter->device_mode != QDF_PASSTHRU_MODE)
 		return -EINVAL;
+	/* OPAirShare: on this platform the PAS netdev is registered with a single
+	 * TX queue, so requiring real_num_tx_queues == NUM_TX_QUEUES rejected
+	 * every call, the bridge bind failed and every AWDL frame was dropped.
+	 */
+
 	BUILD_BUG_ON(WLAN_REASON_TYPE_MAX >= 31);
 	BUILD_BUG_ON(HDD_LINUX_AC_HI_PRIO * TX_QUEUES_PER_AC >= NUM_TX_QUEUES);
 	if (action == 3)
@@ -1147,6 +1151,16 @@ int opairshare_pas_flow_queue_control(struct net_device *dev, unsigned int actio
 	adapter->pause_map &= ~OPAIRSHARE_PAS_PAUSE_BIT;
 	global = adapter->pause_map;
 	sub = adapter->subqueue_pause_map;
+	if (dev->real_num_tx_queues < NUM_TX_QUEUES) {
+		/* Single-queue PAS netdev: the per-AC subqueue arithmetic below
+		 * would address queues that do not exist. Own the whole set.
+		 */
+		if (!global && !sub) {
+			netif_tx_wake_all_queues(dev);
+			woke = dev->real_num_tx_queues;
+		}
+		goto out;
+	}
 	if (!global) {
 		if (!(sub & BIT(WLAN_DATA_FLOW_CTRL_BE_BK))) {
 			hdd_wake_queues_for_ac(dev, HDD_LINUX_AC_BE);
