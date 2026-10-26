@@ -33,8 +33,13 @@ if printf '%s\n' "$records" | grep -Eq '^No services match:|^No service found';t
     exit 0
 fi
 if printf '%s\n' "$records" | grep -q 'ExternalSharingService state:' &&
-   printf '%s\n' "$records" | grep -Eq 'Active Transfers \(0\)' &&
    printf '%s\n' "$records" | grep -q 'Receive provider transferring: false';then
+    # [port-E] Do NOT require "Active Transfers (0)". A finished transfer is left
+    # parked in that list with isTransferFinished=true, and demanding an empty
+    # list made `control.sh start` fail at its very first step with rc 9
+    # ("Unrecognized provider transfer state") until the mosey process was
+    # restarted. Every unfinished-transfer signal was already rejected above, so
+    # reaching this point means the session is idle regardless of the count.
     exit 0
 fi
 echo 'Unrecognized provider transfer state; retaining session';exit 9
