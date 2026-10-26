@@ -1,0 +1,311 @@
+# 后续开发文档（OPPO Pad Mini 移植）
+
+面向"下一次要改东西的人"。三份文档分工：
+
+| 文档 | 回答什么问题 |
+| --- | --- |
+| `README.zh-CN.md` | 这一版是什么、修了哪六个根因、实测数据 |
+| `README.md` | 英文技术分析，逐条根因与计数器证据原文 |
+| **本文件** | **接下来怎么改、怎么编译、怎么验证、哪里还没做完** |
+
+---
+
+## 一、环境与源码地图
+
+内核编译在 **WSL** 里跑，设备侧操作走 `adb`（需 root）。
+
+| 路径 | 内容 |
+| --- | --- |
+| `/opt/p0-6.12.38/src/common` | `KSRC`，本机内核源码树 |
+| `/opt/build-official/wlan` | qcacld-3.0 + qca-wifi-host-cmn 驱动树（改驱动就在这） |
+| `/opt/p69/clang19-bin` | 交叉编译器（clang 19） |
+| `/opt/p69/qca-shim` | 由构建脚本重建的 include shim，不要手改 |
+| `_rel1031/dev_symvers_full.txt` | 设备真实 `Module.symvers`（4751 行），CRC 校验基准 |
+| `_rel1031/build_repl_padmini/` | 内核模块产物 |
+| `_dev/` | 打补丁与打包的辅助脚本 |
+| `p0/opairdrop-src/` | 本仓库（`port/padmini/` 下是移植内容） |
+
+设备侧：
+
+| 路径 | 内容 |
+| --- | --- |
+| `/data/adb/modules/opairshare/` | 模块目录（`bin/`、`payload/`、`system/`） |
+| `/data/adb/opairshare/` | 运行时状态（标志位、日志、会话快照），**不在模块目录内** |
+| `/sys/module/qca_cld3_wcn7750/parameters/` | 驱动计数器与可调参数 |
+
+三份脚本副本，改动时必须同步：
+
+1. 设备：`/data/adb/modules/opairshare/bin/`（真正运行的）
+2. 本地镜像：`_dev/binx/bin/`
+3. 仓库快照：`port/padmini/scripts/`（随发行包一起发布，必须等于设备上的那份）
+
+---
+
+## 二、改什么 → 走哪条流程
+
+| 要改的东西 | 流程 | 是否必须重启 |
+| --- | --- | --- |
+| C 驱动（qcacld / wma / hdd） | **A** 重编内核模块 | 是 |
+| 模块 shell 脚本 | **B** 改脚本文本 | 否（重跑 `control.sh start`） |
+| mosey 行为（自动连接、广告策略） | **C** 改回调 APK | 是 |
+| 只改版本号/文档/清单 | **D** 打发行包 | 否 |
+
+一条硬规则：**动过任何一个就重新走 D**，否则 `SHA256SUMS` 与包内容会不一致，安装时 `customize.sh` 会以 `Payload integrity check failed` 中止。
+
+---
+
+## 三、流程 A：改驱动并重编
+
+```bash
+# WSL 内
+bash /mnt/c/Users/Mao/Documents/padmini-airdrop/_rel1031/step17_padmini.sh
+```
+
+脚本做的事：核对基线身份 → 往 `autoconf.h` 补 `CONFIG_NL80211_TESTMODE` 与
+`CONFIG_DEBUG_INFO_BTF_MODULES` → 重建 `qca-shim` 指向本树 → 用
+`canoe_gki_wcn7750_defconfig` 编译 → `aarch64-linux-gnu-strip --strip-debug` →
+用 `dev_symvers_full.txt` 逐项比对 `__versions`。
+
+**通过标准**（四条全中才算成功）：
+
+```
+__versions=527   CRC不一致=0   设备表无=0
+module_layout=0x797f2b3e
+vermagic 与原厂模块完全一致
+strip 后 size ≈ 19,967,800
+```
+
+### 必做但最容易漏的一步：回写 build-id
+
+模块启动时会用 `bin/kernel-identity.sh` 里的 `NOTE_*` 校验内核身份，不匹配直接拒绝加载。
+
+```bash
+# 取新 build-id
+aarch64-linux-gnu-readelf -n qca_cld3_wcn7750.ko | grep -A1 'Build ID'
+# 或
+readelf -n qca_cld3_wcn7750.ko | sed -n 's/.*Build ID: //p'
+```
+
+把结果写进 `bin/kernel-identity.sh` 的 `NOTE_qca_cld3_wcn7750=`。当前值：
+
+```
+NOTE_qca_cld3_wcn7750      = 040000001400000003000000474e55003473bb88a917df664c031132444c4f967f2579fe
+STOCK_NOTE_qca_cld3_wcn7750= 040000001400000003000000474e5500e85d2dda5e2cd599a1899721eed057691d9e3b4a   ← 原厂，勿动
+```
+
+`STOCK_NOTE_*` 是原厂模块的指纹，用于"还原"与"准入"判断，**不要跟着改**。
+
+部署：
+
+```bash
+adb push qca_cld3_wcn7750.ko /data/local/tmp/
+adb shell 'su -c "cp -f /data/local/tmp/qca_cld3_wcn7750.ko /data/adb/modules/opairshare/payload/kernel/ && md5sum /data/adb/modules/opairshare/payload/kernel/qca_cld3_wcn7750.ko"'
+```
+
+然后重启，等 PAS armed（约 115 秒）。
+
+---
+
+## 四、流程 B：改模块脚本
+
+1. 设备上先备份：`cp -f bin/x.sh bin/x.sh.bak-portX`
+2. 改设备上的文件 → 立刻 `sh bin/x.sh` 或对应子命令自测
+3. 同步两处：`_dev/binx/bin/` 和 `port/padmini/scripts/`
+4. 在改动点写 `[port-X]` 注释说明原因（仓库里靠这个注释追溯）
+
+注意 `set -eu`：这些脚本普遍开了严格模式，任何未定义变量或非零返回都会让整个脚本静默退出。表现是"命令返回 0 但什么都没做"，排查时加 `sh -x`。
+
+**不要**在会话存活时跑 `control.sh start`，语义见 `README.zh-CN.md` 第七节第 1 条。
+
+---
+
+## 五、流程 C：改回调 APK
+
+回调 APK 是"原 APK 只替换 `classes2.dex`"的产物，其余条目（含原签名块与已注入的 `classes4.dex`）逐字节保持不变。
+
+```bash
+# 1. 解码原回调 APK
+apktool d -f -o /tmp/mosey p0/opairdrop-src/port/padmini/release/...  # 或设备上的 payload/app-callback/base.apk
+
+# 2. 打补丁（脚本自带幂等检查，已打过会直接返回）
+python port/padmini/build/patch_autojoin.py /tmp/mosey
+
+# 3. 重打包
+apktool b /tmp/mosey -o rebuilt.apk
+
+# 4. 只拼接 classes2.dex（_dev/splice_dex2.py 里有断言：条目集合必须完全相同）
+python _dev/splice_dex2.py
+
+# 5. 签名后推到设备
+adb push base-autojoin-patched.apk /data/local/tmp/
+adb shell 'su -c "cp -f /data/local/tmp/base-autojoin-patched.apk /data/adb/modules/opairshare/payload/app-callback/base.apk"'
+```
+
+**必须同步 `APP-CALLBACK-SHA256SUMS`**：`bin/app-check.sh` 与 `bin/callback.sh` 会用
+`base_digest` 校验它，不一致会导致回调挂载被判定失败。改完执行：
+
+```bash
+adb shell 'su -c "cd /data/adb/modules/opairshare && sha256sum payload/app-callback/base.apk"'
+```
+
+把新值写进 `APP-CALLBACK-SHA256SUMS` 里 `base.apk` 那一行。当前值
+`2c76245ca8774a52b8b73987a3bd12709f0dcb7457df1b9b0066134f079a7072`。
+
+踩过的坑：`apktool.yml` 里 `minSdkVersion: 36` 会导致 `dexVersion must be within [0, 999]`，改成 `31` 即可。
+
+---
+
+## 六、流程 D：打发行包
+
+```bash
+cd _rel1031/rel
+python regen_sums.py pkg_stage        # 重算 SHA256SUMS
+python make_zip.py pkg_stage "OPAirDrop-KSU-<版本>-OPD2515.zip"
+```
+
+打包前必须处理的三个坑（都已经踩过）：
+
+| 坑 | 后果 | 处理 |
+| --- | --- | --- |
+| 沿用上游 `SHA256SUMS` | 上游清单含本机不存在的 `payload/kernel/qca_cld3_peach_v2.ko`，`verify.sh` 报 `Missing payload` → 安装中止 | 用 `regen_sums.py` 重算 |
+| 把 `gms-unlock/{mounts.list,SHA256SUMS}` 打进包 | `customize.sh` 见到非空 `mounts.list` 就 `touch` 独立 `com.fei_ke.unlockcngms` 模块的 `disable`，新装用户被误禁用 | 打包前删掉；`gms-unlock/` 安装时本来会被整目录重建 |
+| zip 里套了一层目录 | KernelSU 把 zip 直接解到 `modules_update/<id>/`，套目录会导致找不到 `module.prop` | `make_zip.py` 已保证平铺 |
+
+`make_zip.py` 还会保留 `*.sh` 与 `system/system_ext/bin/mosey_server` 的 0755、其余 0644，并给文件名打 UTF-8 标志。
+
+**等价性验证**（比刷机更快，也更可靠）：
+
+```bash
+# 设备全量哈希
+adb shell 'su -c "cd /data/adb/modules/opairshare && find . -type f | sed \"s|^\\./||\" | sort | xargs sha256sum"' > dev.sha
+# 与 zip 内条目逐项比对（Python 脚本见 git 历史或按下面思路自查）
+```
+
+判据：`仅设备有` 只允许出现 `gms-unlock/` 下的生成物；`仅包内有` 必须为空；`内容不同` 只允许
+`module.prop`、`build-info.json`、`README.md`、`CHANGELOG.md`、`SHA256SUMS` 这五个元数据文件。
+
+---
+
+## 七、调试手册
+
+### 7.1 先跑快照，不要一上来就翻日志
+
+```bash
+adb push port/padmini/tools/status-snapshot.sh /data/local/tmp/
+adb shell 'su -c "sh /data/local/tmp/status-snapshot.sh"'
+```
+
+一次调用输出：环境、异常标志位、supervisor 存活与 ready、mosey 禁用状态与广告/发现字段、
+驱动四个计数器、Wi-Fi 状态、`wonder0` 信道。**九成的假故障在这一屏就能定位。**
+
+### 7.2 关键计数器字典
+
+| 字段 | 含义 | 健康值 |
+| --- | --- | --- |
+| `opairshare_channel_state` | PAS 会话主状态 | `busy=0 fault=0 error=0 accepting=1 vdev=N freq=5745` |
+| `opairshare_awdl_target_state` | AWDL 对端槽位 | `armed=1 fault=0`，每个 slot `created=1 mapped=1` |
+| `opairshare_ba_stats` | Block-Ack 建立情况 | `setup_failed=0`；`tx_failed` 偶发可接受 |
+| `opairshare_agg_stats` | 聚合吞吐 | `aggregates`/`msdus` 持续增长；`msdus/aggregates ≈ 4`（上限） |
+| `opairshare_awdl_flow_state` | 完成驱动流控 | `enabled=1 errors=0` |
+| `opairshare_native_rx_stats` | 原生 RX 工作队列 | `failed=0 aborted=0` |
+| `opairshare_native_raw_wrong_vdev` | RX 分流错投 | `0` |
+| `opairshare_aux_*` | 辅助 monitor 转发 | `seen == forwarded`，`dropped=0` |
+| `passthru_sta_coexist` | 共存模式 | 空闲时 `0`，会话中 `3`；长期 `3` 会导致只看得见 5G |
+| `passthru_awdl_allow_concurrent` | 并发闸门 | 有 STA 时 `N`，无 STA 时 `Y` |
+
+### 7.3 假故障速查
+
+| 症状 | 真因 | 处理 |
+| --- | --- | --- |
+| 弹 `send returned 13` | `13`=EACCES，mosey 被 `pm disable-user` 禁用 | `pm list packages -d \| grep mosey`，然后 enable |
+| `reason=15` / `WRONG_KEY` 4 次握手超时 | 有人用 `cmd wifi connect-network` 传了错密码，**覆盖了已保存密码** | 在设置里重新输入密码；以后只用 `svc wifi disable/enable` |
+| `control.sh start` 返回 `RC=9 Unrecognized provider transfer state` | 已完成的传输留在 `Active Transfers (N)` | 已在 `transfer-idle.sh` 修复；旧版本删掉该条即可 |
+| `control.sh start` 返回 `RC=9 Another stack operation is running` | 被中断的 `control.sh` 仍占着 `stack.flock` | 扫 `/proc/*/fd` 找持有 `stack.flock` 且 cmdline 含 `control.sh` 的 pid，`kill -9` |
+| `ps \| grep ui-lifecycle` 什么都没有，但会话正常 | 它的进程名是 `sh` | 扫 `/proc/*/cmdline`，或读 `$STATE/supervisor-ready` |
+| 开机后一直不启动 | 上次启动失败写了 `$STATE/disabled`，`service.sh` **不会自动重试** | 清标志位 + `pm enable` + 重启 |
+| 只剩 5G 热点可见 | `passthru_sta_coexist` 停在 `3` | 确认 insmod 参数为 `0` |
+| `OPAIRSHARERE**A**UXSTOPFAIL: phase=sync status=-22` | `passthru_ndi_no_up=0` 会给辅助 monitor vdev 发 `VDEV_UP`，固件拒绝 | 保持 `passthru_ndi_no_up=1` |
+
+### 7.4 开机链路
+
+```
+post-fs-data.sh  → bin/gms-unlock.sh
+service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh start
+                    失败即 touch $STATE/disabled，之后不再自动重试
+```
+
+`startup-incomplete` 是"正在启动"的标记：如果开机时发现它还残留，`service.sh` 会直接判失败并写 `disabled`。所以**异常掉电或强杀可能导致下一次开机永久不启动**，恢复必须清标志位。
+
+---
+
+## 八、每次改动后的验证清单
+
+1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
+2. `accepting=1`、`freq=5745`、`fault=0 error=0`
+3. `armed=1`，所有 slot `created=1 mapped=1`
+4. `ba setup_failed=0`，`agg` 计数在增长
+5. `mDNS advertising: true`，`targets≥1`
+6. WiFi 有 IP，且与 PAS 同频（`wonder0` 应等于 `freq` 换算后的信道）
+7. 真机传一次文件，观察 `msdus`/`bytes` 增量
+8. 开关一次 Wi-Fi，两侧都能恢复
+
+---
+
+## 九、未完成事项
+
+### P0 — 广播会在会话中途失效（当前最影响可用性）
+
+**现象**：`control.sh start` 之后 `mDNS advertising: true`，维持十几秒到几分钟后变 `false`，且不再恢复。此时 iPhone 看不到本机。
+
+**证据**：
+
+```
+Context[clientName=ReceiveProvider]:
+    isDiscoveryActive=false
+    isReceiveActive=false      ← 接收会话本身失活
+Receive provider mDNS advertising: false
+OPAIRSHARE_DISCOVERY nativeRegistered=0 nativeMode=0 bridgeWanted=1 targets=0
+debug.opairshare.receive.ready = 1     ← 属性仍是 1
+```
+
+**已验证无效**：单纯把 `debug.opairshare.receive.ready` 做 0→1 下降沿，20 秒内广播不恢复。
+说明失活发生在 mosey 的 controller 上下文层，不是在属性层。
+
+**已验证有效但代价重**：`control.sh start`（内部会走 `provider.sh release` + `ensure`）或重启，
+能立刻恢复。所以根因是"新上下文需要 provider 重建才会重新读取 `ready`"。
+
+**可行方向**（按代价从小到大）：
+
+1. `bin/provider.sh ensure` 能否在不 `pm disable-user` 的前提下重建上下文 —— 先验证
+2. `bin/receive-session.sh ensure-ui` 的实际效果 —— 先验证
+3. 若以上都不行：在 `ui-lifecycle.sh` 的 tick 里加**广告失活看门狗** —— 检测
+   `isDiscoveryActive=false && isReceiveActive=false` 且 `receive_wanted=1`，连续 2 个 tick 成立则调用
+   最小代价的重建入口，并限速（≥60 秒一次），避免反复重启 provider 造成 churn
+
+看门狗必须做成"状态驱动"而不是"pid 驱动"，因为当前 `receive-session.sh ready)` 的 bounce 是按
+provider pid 变化的，pid 不变就永远不会再触发。
+
+### P1 — 吞吐上限
+
+固定 TX 速率为 VHT-MCS3（约 52 Mbps PHY）。`passthru_awdl_nss=2` 已实测无收益（iPhone 侧 AWDL 是 1×1），
+`amsdu_max`/`amsdu_bytes` 也已到上限（5 / 7935）。要提高只能动固定速率，但**广播的 AWDL 同步帧用同一个
+速率**，改坏会直接毁掉发现能力，建议做法是把同步帧与数据帧的速率解耦。
+
+### P1 — `opairshare_target_fault` 阻塞拆除
+
+一旦置位，会话无法在不重启的情况下释放。需要在 fault 路径上加一个"强制复位"入口。
+
+### P2 — `_airdrop._tcp` TXT 仍简陋
+
+本机广播 `{flags=489}`，Apple 设备广播 `_dc=2` 加更丰富标志位。未观察到影响发现，但未在较新 iOS 上验证。
+
+### P2 — 跨信道共存
+
+当前共存成立的前提是 AP 与 AWDL 同在 5745（SCC）。本机无 DBS/SBS（`dbs=0 sbs=0`），AP 换信道时
+STA 必须跟随，会话只能拆除重建。可探索的方向是在 `policy_mgr` 里让 PAS 跟随 STA 频点（而不是固定 149），
+但这会与上游"固定 149"的假设冲突，改动面较大。
+
+### P2 — 没有自动化测试
+
+目前全靠真机手动验证。可以把 `status-snapshot.sh` 的输出做基线快照对比，
+在 CI 里对脚本做 `sh -n` 语法检查，对 `SHA256SUMS`/`APP-CALLBACK-SHA256SUMS` 做一致性检查。

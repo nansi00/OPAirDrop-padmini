@@ -1,6 +1,7 @@
 # OPAirDrop on OPPO Pad Mini (OPD2515 / SM8845P "canoe" / kernel 6.12.69)
 
 > 中文移植说明与发行包：**[`README.zh-CN.md`](README.zh-CN.md)** ·
+> 后续开发文档：**[`DEVELOPMENT.zh-CN.md`](DEVELOPMENT.zh-CN.md)** ·
 > **[`release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip`](release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip)**
 
 Private working copy of [Weverses/OPAirDrop](https://github.com/Weverses/OPAirDrop) with the changes needed

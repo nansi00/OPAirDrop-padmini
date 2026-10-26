@@ -5,6 +5,7 @@
 上游面向的是小米 PJZ110（SM8750）。本机是单射频、无 DBS/SBS 的高通平台，Wi-Fi 与 AWDL 的共存路径、WLAN 驱动的 vdev 类型映射、以及 mosey 的自动连接策略都需要单独处理。
 
 - 英文技术文档（根因逐条分析）：[`README.md`](README.md)
+- **后续开发文档**（编译/改脚本/改 APK/打包/调试/未完成事项）：[`DEVELOPMENT.zh-CN.md`](DEVELOPMENT.zh-CN.md)
 - 发行包：[`release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip`](release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip)
 
 ---
