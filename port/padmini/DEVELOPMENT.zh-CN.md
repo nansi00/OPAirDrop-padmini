@@ -268,22 +268,34 @@ OPAIRSHARE_DISCOVERY nativeRegistered=0 nativeMode=0 bridgeWanted=1 targets=0
 debug.opairshare.receive.ready = 1     ← 属性仍是 1
 ```
 
-**已验证无效**：单纯把 `debug.opairshare.receive.ready` 做 0→1 下降沿，20 秒内广播不恢复。
-说明失活发生在 mosey 的 controller 上下文层，不是在属性层。
+**已验证无效的三条**（都实测过，别重复试）：
 
-**已验证有效但代价重**：`control.sh start`（内部会走 `provider.sh release` + `ensure`）或重启，
-能立刻恢复。所以根因是"新上下文需要 provider 重建才会重新读取 `ready`"。
+| 尝试 | 结果 |
+| --- | --- |
+| 单独把 `debug.opairshare.receive.ready` 做 0→1 下降沿 | 20 秒内广播不恢复。失活发生在 mosey 的 controller 上下文层，不在属性层 |
+| `am force-stop` + `provider.sh ensure` | provider 换成了新 pid（`PROVIDER_READY pid=15740`），`adv` 仍为 0，40 秒内不恢复 |
+| 只跑 `provider.sh ensure`（服务还在时） | `ensure` 只判断"服务是否存在"，服务在就什么都不做 |
 
-**可行方向**（按代价从小到大）：
+**已证实有效，但慢且脆弱**：杀掉 supervisor 再 `control.sh start`（即 `_dev/restart-session.sh`），
+广播会回来，但**实测需要约 48 秒**（`agent` 侧采样 `t=0s adv=0` → `t=48s adv=1`）。
 
-1. `bin/provider.sh ensure` 能否在不 `pm disable-user` 的前提下重建上下文 —— 先验证
-2. `bin/receive-session.sh ensure-ui` 的实际效果 —— 先验证
-3. 若以上都不行：在 `ui-lifecycle.sh` 的 tick 里加**广告失活看门狗** —— 检测
-   `isDiscoveryActive=false && isReceiveActive=false` 且 `receive_wanted=1`，连续 2 个 tick 成立则调用
-   最小代价的重建入口，并限速（≥60 秒一次），避免反复重启 provider 造成 churn
+**其中最关键的一条时序线索**：`receive-session.sh ready)` 的 bounce 是先
+`setprop ... 0` → `sleep 4` → `setprop ... 1`。而 mosey 只在**上下文创建的那一刻**读一次这个属性，
+如果 provider 正好在那 4 秒窗口内启动，它读到的是 0，于是永远不会广播 ——
+这同时解释了"为什么 force-stop+ensure 失败"和"为什么恢复要几十秒"。
+`[port-B]` 当初加这个 4 秒 gap 是为了绕开 provider 自己的 15 秒重试门，
+但它顺带把"置位时机"和"启动时机"耦合在了一起。
 
-看门狗必须做成"状态驱动"而不是"pid 驱动"，因为当前 `receive-session.sh ready)` 的 bounce 是按
-provider pid 变化的，pid 不变就永远不会再触发。
+**因此修复方向必须同时处理两件事**：
+
+1. **时序**：让 provider 启动时读到的 `ready` 一定是 1。可选做法是把 bounce 改成"先置 1 再补一次 0→1"
+   的收敛式重试，或在 provider 起来之后由 supervisor 补一次显式置 1 再触发一次上下文重建。
+2. **触发**：`ui-lifecycle.sh` 的 tick 里加**状态驱动**的失活看门狗 —— 检测
+   `isDiscoveryActive=false && isReceiveActive=false` 且 `receive_wanted=1`，连续 2 个 tick 成立则执行重建，
+   并限速（≥60 秒一次）避免 churn。**不能做成 pid 驱动**：当前 bounce 就是 pid 驱动的，pid 不变永远不会再触发，
+   这正是"广播灭了就再也不回来"的直接原因。
+
+恢复延迟要按"几十秒"来设计超时与用户提示，不要假设秒级。
 
 ### P1 — 吞吐上限
 
