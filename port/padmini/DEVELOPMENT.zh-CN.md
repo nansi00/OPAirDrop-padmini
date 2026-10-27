@@ -285,13 +285,47 @@ API key=5 API name=AutojoinGlobal: uid=10048 pid=18087 toggleState=false
 尝试反编译运行中的 APK 回验方法体时，apktool 解码不完整（只产出 648 个 smali，
 `smali_classes2/byt.smali` 都不存在），所以**证据链断在这里，不能下结论**。
 
-**两条可行修法**：
+**方案 A（脚本层）已实测，无效 —— 不要再试**
 
-1. **脚本层（快，确定性赢下竞速）**：在 `control.sh` 里，`provider.sh ensure`（启动 mosey）
-   之前先等 STA 完成关联（`ip -4 addr show wlan0` 有地址）。autojoin 此时仍为 true，
-   WiFi 必然连上；之后 mosey 关掉 autojoin 不会断开已有连接。
-2. **应用层（治本，重）**：重新构建回调 APK，且**必须用反编译回验 `byt.q(Z)` 的方法体**
-   确认 `const/4 p1, 0x1` 真的在 dex 里，再部署。上次"改完就上"已经证明不可靠。
+试过的做法：在 `ui-lifecycle.sh` 主循环里加看门狗，检测 `wifi_state=1` 且 `wlan0` 无地址时
+执行 `svc wifi disable; sleep 3; svc wifi enable`（限速 45 拍）。
+
+结果：看门狗按设计触发 3 次，WiFi **一次都没回来**。原因：
+
+```
+mAutoJoinEnabled=false  mAutoJoinEnabledExternal=true
+```
+
+`mAutoJoinEnabled=false` 时框架不会自动选网，重启 radio 只是重新扫描，永远不会自动关联。
+而这个值是框架内部状态，**shell 侧没有任何 API 可以改回**，所以脚本层无解。
+
+两个相关实测结论：
+
+1. **开机顺序本来就是对的**：`control.sh:320-332` 已等 `Supplicant state: COMPLETED`。
+   实测 `STA_ASSOCIATED elapsed_ms=27880` → `PROVIDER_START_BEGIN elapsed_ms=35910`。
+   开机时 STA 是**连上了**的（这点容易误判）。
+2. **掉线发生在会话 prepare 之后**：STA 关联成功后，模块自己的 `coex-session.sh prepare`
+   把 STA 断开重连，此时 autojoin 已被关掉，于是再也回不来。用户感知为"打开分享就断网"，
+   但实际触发点是模块的会话准备，且开机后接收会话是常驻的，所以看起来"一开就断"。
+
+**方案 B（应用层）有必要，而且比之前更可行**
+
+新证据：重启后 `mAutoJoinEnabledExternal=true` —— 说明我们那个
+`byt.q(Z)` 的 `const/4 p1, 0x1` 补丁**确实生效了**（外部开关被稳定保持为 true）。
+之前的"补丁在但仍是 false"的矛盾由此解开：补丁挡住了 external 那一路，
+但内部 `mAutoJoinEnabled` 还有**第二个写入点**，它被单独置成 false。
+
+所以 B 的目标已经收窄为：**找出把内部 `mAutoJoinEnabled` 置 false 的那条路径**并拦掉。
+排查建议（按代价排序）：
+
+1. 先确认是否与屏幕状态/省电相关：亮屏灭屏各采样一次 `mAutoJoinEnabled`，看是否跟随变化。
+   若跟随，说明是 `WifiConnectivityManager` 的省电路径，需要在应用侧或设置层关闭。
+2. 若与屏幕无关，反编译运行中 APK，全量搜 `setAutoJoinEnabled` /
+   `CMD_AUTO_JOIN` 相关调用，定位第二个写入点。
+
+**做 B 之前必须先解决工具链问题**：上次 `apktool d` 解运行中的 APK 只产出 648 个 smali
+（`smali_classes2/byt.smali` 都不存在），解码不完整导致无法回验方法体。
+重建 APK 后**必须**反编译自己产出的 dex 确认 `const/4 p1, 0x1` 真的在里面，再部署。
 
 **已排除的干扰项**：`settings put global captive_portal_mode 0` 对"不自动连"这个症状无关。
 它是为另一件事准备的（学校网络因无外网验证失败被永久禁用），保留无害，但**不要**把它当成此问题的修复。
