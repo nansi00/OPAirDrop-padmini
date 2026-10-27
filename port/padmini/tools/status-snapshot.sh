@@ -62,3 +62,12 @@ echo "  ip=$(ip -4 addr show wlan0 2>/dev/null | grep -o 'inet [0-9.]*' || echo 
 timeout 8 dumpsys wifi 2>/dev/null | grep -m1 'mWifiInfo SSID' \
     | sed -E 's/.*SSID: ([^,]*), BSSID: ([^,]*).*state: ([A-Z_]*).*Frequency: ([0-9-]*)MHz.*/  ssid=\1 bssid=\2 state=\3 freq=\4MHz/'
 echo "  wonder0=$(iw dev wonder0 info 2>/dev/null | sed -n 's/.*channel \([0-9]*\) (\([0-9]*\) MHz).*/\1 (\2 MHz)/p' || echo none)"
+
+echo
+echo "===== 附近设备（_dc 判定可见性）====="
+SELF_DIR=${0%/*}
+if [ -f "$SELF_DIR/nearby.sh" ]; then
+    /system/bin/sh "$SELF_DIR/nearby.sh"
+else
+    echo "  nearby.sh 不在同目录，跳过"
+fi
