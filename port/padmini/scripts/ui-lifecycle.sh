@@ -255,7 +255,16 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
     if [ "$foreground" = unknown ] && [ "$receive_eligible" != 1 ];then
         off_samples=0;echo 'Cannot read foreground UI; retain current session';sleep 2;continue
     fi
-    if [ "$foreground" = open ] || [ "$receive_eligible" = 1 ]; then
+    # [port-V] On-demand PAS. Measured on this device: with the PAS/wondertap
+    # vdev alive the STA gets 10 Mbps, and with the vdev absent it gets 284 Mbps
+    # -- the coexistence interface costs 28x, while pausing the monitor
+    # subscription alone bought only 65%. $STATE/ondemand-pas turns "receive"
+    # from a trigger into a permission: the session is prepared only while the
+    # share UI is open, so idle Wi-Fi runs at full speed and the device becomes
+    # discoverable when the user asks for it (the same rule iOS applies to
+    # itself). Without the marker the old resident behaviour is unchanged.
+    if [ "$foreground" = open ] ||
+       { [ "$receive_eligible" = 1 ] && [ ! -e "$STATE/ondemand-pas" ]; }; then
         off_samples=0
         if [ ! -e "$STATE/ui-session" ]; then
             # Requested coexistence never mutates association/autojoin. When
