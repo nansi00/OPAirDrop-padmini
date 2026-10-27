@@ -3,13 +3,31 @@
 static unsigned int passthru_awdl_rx_ring_select;
 static int opairshare_rx_ring_set(const char *text, const struct kernel_param *kp)
 {
-	unsigned int mode;
+	unsigned int mode, action;
 	int ret = kstrtouint(text, 0, &mode);
 	(void)kp;
 	if (ret)
 		return ret;
-	if (mode > 1)
+	if (mode > 3)
 		return -EINVAL;
+	/* 0/1 keep the original ring selection verbs. 2/3 pause and resume the
+	 * monitor subscription so STA throughput can be measured with and
+	 * without it from one build.
+	 */
+	switch (mode) {
+	case 0:
+		action = 2;
+		break;
+	case 1:
+		action = 1;
+		break;
+	case 2:
+		action = 3;
+		break;
+	default:
+		action = 4;
+		break;
+	}
 	/* Native adapter teardown also owns RTNL. Never call into a disappearing
 	 * mvdev, and don't wait for RTNL while holding the module-parameter lock.
 	 */
@@ -21,12 +39,12 @@ static int opairshare_rx_ring_set(const char *text, const struct kernel_param *k
 		goto out;
 	}
 	ret = opairshare_coexist_rx_probe(cds_get_context(QDF_MODULE_ID_SOC),
-					mode ? 1 : 2);
+					action);
 out:
 	if (!ret)
 		WRITE_ONCE(passthru_awdl_rx_ring_select, mode);
-	pr_info("OPAIRSHARERXSWITCH: requested=%u retained=%u rc=%d\n", mode,
-		READ_ONCE(passthru_awdl_rx_ring_select), ret);
+	pr_info("OPAIRSHARERXSWITCH: requested=%u action=%u retained=%u rc=%d\n",
+		mode, action, READ_ONCE(passthru_awdl_rx_ring_select), ret);
 	rtnl_unlock();
 	return ret;
 }
@@ -36,7 +54,7 @@ static const struct kernel_param_ops opairshare_rx_ring_ops = {
 module_param_cb(passthru_awdl_rx_ring_select, &opairshare_rx_ring_ops,
 		&passthru_awdl_rx_ring_select, 0644);
 MODULE_PARM_DESC(passthru_awdl_rx_ring_select,
-	"Session-only RX ring probe: 1 regular HOST_BUF selection, 0 monitor filter");
+	"Session-only RX ring probe: 0 monitor filter, 1 regular HOST_BUF selection, 2 pause monitor subscription, 3 resume monitor subscription");
 
 
 /* Called only by a pending bridge event; teardown drains that event before

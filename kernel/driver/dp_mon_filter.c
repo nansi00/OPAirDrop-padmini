@@ -840,6 +840,23 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 		status = soc->arch_ops.dp_rxdma_ring_sel_cfg(soc);
 	} else if (action == 2) {
 		status = dp_mon_filter_update(pdev);
+	} else if (action == 3) {
+		/* [port-U] Pause the monitor subscription. Dropping the
+		 * MONITOR_MODE filters makes the subscription union invalid, so
+		 * dp_mon_filter_dest_update() takes its "Reset rxdma buffer to
+		 * regular filter" branch and hands the shared RXDMA_BUF ring back
+		 * to the native data-path filter. mvdev and OTHER_BSS are left
+		 * untouched: clearing OTHER_BSS would land in the zero-filter
+		 * branch instead and stop STA reception entirely.
+		 */
+		dp_mon_filter_reset_mon_mode(pdev);
+		status = dp_mon_filter_update(pdev);
+	} else if (action == 4) {
+		/* [port-U] Resume: re-register the MONITOR_MODE filters from the
+		 * retained mon_pdev->mon_filter_mode and re-apply them.
+		 */
+		dp_mon_filter_setup_mon_mode(pdev);
+		status = dp_mon_filter_update(pdev);
 	} else if (action != 0) {
 		return -EINVAL;
 	}
