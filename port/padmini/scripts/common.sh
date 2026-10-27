@@ -123,7 +123,14 @@ turbo_module_args() {
     # Persistent choice made with bin/turbo.sh; default is ON.
     [ -e "$STATE/turbo-off" ] && return 0
     if [ -e "$STATE/turbo-fast" ]; then
-        echo "passthru_awdl_amsdu=2 passthru_awdl_amsdu_max=5 passthru_awdl_amsdu_bytes=7935 passthru_awdl_phy=3 passthru_awdl_mcs=8 passthru_awdl_nss=2 passthru_awdl_collect_us=1000"
+        # [port-N] collect_us 2000, not 1000. Measured A/B on a 100 MB iPhone
+        # transfer, only this knob differing:
+        #   1000 -> avg 2608 KB/s, bytes/frame 6192, p5 47.8%, p1 10.6%
+        #   2000 -> avg 3143 KB/s, bytes/frame 6740, p5 69.4%, p1  7.6%
+        #   4000 -> avg 3060 KB/s, p5 70.8% but flow stops/wakes 5 -> 32
+        # The knee is at 2000: a longer window packs more MSDUs into one A-MSDU
+        # without yet making the flow control thrash.
+        echo "passthru_awdl_amsdu=2 passthru_awdl_amsdu_max=5 passthru_awdl_amsdu_bytes=7935 passthru_awdl_phy=3 passthru_awdl_mcs=8 passthru_awdl_nss=2 passthru_awdl_collect_us=2000"
         return 0
     fi
     if [ -e "$STATE/turbo-vht" ]; then phy=3; mcs=8; else phy=2; mcs=7; fi

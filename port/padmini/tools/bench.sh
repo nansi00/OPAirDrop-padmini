@@ -11,7 +11,7 @@
 #
 # Usage: bench.sh [arm_timeout_s] [threshold_bytes]
 S=/sys/module/qca_cld3_wcn7750/parameters
-ARM=${1:-90}
+ARM=${1:-300}
 THRESH=${2:-100000}
 
 read_bytes() { cat "$S/opairshare_agg_stats" 2>/dev/null | sed -n 's/.*bytes=\([0-9]*\).*/\1/p'; }
