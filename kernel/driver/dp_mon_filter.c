@@ -338,6 +338,17 @@ dp_mon_opairshare_preserve_sta_offsets(struct dp_soc *soc,
 	return QDF_STATUS_SUCCESS;
 }
 
+/* [port-S] Copy STA unicast data frames into the monitor companion ring.
+ * The fingerprint measured 9 Mbps with copies on and 241 Mbps with the stock
+ * driver, so this is the suspected cost. Default 1 keeps current behaviour;
+ * setting 0 keeps only control/BA and discovery Action traffic on the monitor
+ * path and lets STA data ride the native ring untouched.
+ */
+static bool passthru_sta_data_copy = true;
+module_param(passthru_sta_data_copy, bool, 0644);
+MODULE_PARM_DESC(passthru_sta_data_copy,
+	"Copy STA unicast data frames to the monitor companion (default 1)");
+
 static QDF_STATUS
 dp_mon_opairshare_native_sta_filter(struct dp_soc *soc,
 			      struct htt_rx_ring_tlv_filter *filter)
@@ -363,9 +374,15 @@ dp_mon_opairshare_native_sta_filter(struct dp_soc *soc,
 		filter->mo_mgmt_filter = FILTER_MGMT_ACTION | FILTER_MGMT_ACT_NO_ACK;
 	}
 	filter->fp_ctrl_filter = FILTER_CTRL_BA_REQ;
-	filter->fp_data_filter = FILTER_DATA_UCAST | FILTER_DATA_DATA;
-	if (hal_rx_en_mcast_fp_data_filter(soc->hal_soc))
-		filter->fp_data_filter |= FILTER_DATA_MCAST;
+	/* [port-S] See the passthru_sta_data_copy declaration. 0 leaves
+	 * fp_data_filter untouched (i.e. zero after the memset above), so no STA
+	 * data frame is duplicated into the monitor ring.
+	 */
+	if (READ_ONCE(passthru_sta_data_copy)) {
+		filter->fp_data_filter = FILTER_DATA_UCAST | FILTER_DATA_DATA;
+		if (hal_rx_en_mcast_fp_data_filter(soc->hal_soc))
+			filter->fp_data_filter |= FILTER_DATA_MCAST;
+	}
 	status = dp_mon_opairshare_preserve_sta_offsets(soc, filter);
 	if (QDF_IS_STATUS_ERROR(status))
 		return status;

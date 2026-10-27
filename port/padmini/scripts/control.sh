@@ -333,7 +333,14 @@ case "${1:-status}" in
         startup_trace DRIVER_SWAP_DONE
         # Finish loading the entire stack before allowing framework association.
         resume_wifi_hal
-        wifi_restore "$(cat "$STATE/wifi-before")"
+        # [port-T] A failed Wi-Fi restore must not abort startup. Every failure
+        # here lands in fail_cleanup, which touches 'disabled' and exits 3, so a
+        # single unassociated moment at boot permanently disables the module and
+        # the only way out is deleting the marker and rebooting. The driver swap
+        # has already succeeded by this point; the STA can be recovered by hand
+        # (svc wifi enable) without throwing the module away.
+        wifi_restore "$(cat "$STATE/wifi-before")" ||
+            echo 'WIFI_RESTORE_FAILED: continuing; STA association must be recovered manually'
         # [port] On this device STA needs 10-20s after wifi_restore to really
         # associate. wondertap init returns -EBUSY while a connection is in
         # progress, which leaves the monitor/RX path unarmed and makes the
