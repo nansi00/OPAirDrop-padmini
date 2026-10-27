@@ -8,7 +8,7 @@
 #
 # Usage: rx-probe.sh [timeout_s]   (default 120)
 S=/sys/module/qca_cld3_wcn7750/parameters
-TMO=${1:-120}
+TMO=${1:-30}
 
 seen()   { cat "$S/opairshare_native_raw_seen" 2>/dev/null; }
 amit()   { cat "$S/opairshare_native_raw_admitted" 2>/dev/null; }
@@ -20,8 +20,8 @@ echo "raw_seen=$a0  等待对端 AWDL 帧（最多 ${TMO}s）"
 
 i=0
 while [ "$i" -lt "$TMO" ]; do
-    sleep 5
-    i=$((i + 5))
+    sleep 2
+    i=$((i + 2))
     a=$(seen)
     d=$((a - a0))
     printf 't=%03ds  Δraw=%d  admitted=%s delivered=%s\n' "$i" "$d" "$(amit)" "$(deliv)"
