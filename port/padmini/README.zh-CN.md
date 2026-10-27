@@ -136,10 +136,10 @@ TransferState(... transferJob=dyz{Completed}, isTransferFinished=true ...)
 
 | 项目 | 值 |
 | --- | --- |
-| 文件 | `release/OPAirDrop-KSU-v2.0.1-padmini-OPD2515.zip` |
-| 版本 | `v2.0.1-padmini`，`versionCode=20001`（可从 `1.0.31-port1` 覆盖升级） |
-| 体积 | 15,172,293 字节（14.47 MB），92 个条目 |
-| SHA-256 | `b0bd8d80a1280c69c73a98923b78f608900d99451c4038168dda5596327afa5a` |
+| 文件 | `release/OPAirDrop-KSU-v2.0.2-padmini-OPD2515.zip` |
+| 版本 | `v2.0.2-padmini`，`versionCode=20002`（可从 `1.0.31-port1` 覆盖升级） |
+| 体积 | 15,173,376 字节（14.47 MB），92 个条目 |
+| SHA-256 | `4144da776118e5e78ab39803188c653874acfbb2723bcd2fefd4f131f771484f` |
 
 **安装要求**
 
