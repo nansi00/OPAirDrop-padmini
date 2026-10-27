@@ -419,7 +419,8 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		opairshare_lmac = READ_ONCE(vdev->lmac_id);
 		if (srng_type == DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF &&
 		    !soc->wlan_cfg_ctx->rxdma1_enable) {
-			if (target_type != TARGET_TYPE_PEACH)
+			if (target_type != TARGET_TYPE_PEACH &&
+			    target_type != TARGET_TYPE_WCN7750)
 				return QDF_STATUS_E_FAILURE;
 			opairshare_tlv = *tlv_filter;
 			if (opairshare_aux_monitor_regular_rx())
@@ -910,6 +911,7 @@ void dp_mon_filter_adjust(struct dp_pdev *pdev, struct dp_mon_filter *filter)
 	case TARGET_TYPE_PEACH:
 	case TARGET_TYPE_WCN7750:
 	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 		filter->tlv_filter.msdu_start = 0;
 		filter->tlv_filter.mpdu_end = 0;
 		filter->tlv_filter.packet_header = 0;
@@ -1154,14 +1156,22 @@ dp_mon_set_local_pkt_capture_rx_filter(struct dp_pdev *pdev,
 	dp_mon_filter_set_status_cmn(mon_pdev, &dst_filter);
 
 	dst_filter.tlv_filter.packet_header = 1;
-	dst_filter.tlv_filter.header_per_msdu = 1;
+	dst_filter.tlv_filter.header_per_msdu =
+			src_filter->mode & MON_FILTER_OTHER ? 0 : 1;
 	dst_filter.tlv_filter.rx_hdr_length = RX_HDR_DMA_LENGTH_256B;
-	dst_filter.tlv_filter.fp_mgmt_filter = src_filter->fp_mgmt;
-	dst_filter.tlv_filter.fp_ctrl_filter = src_filter->fp_ctrl;
-	dst_filter.tlv_filter.fp_data_filter = src_filter->fp_data;
-	dst_filter.tlv_filter.enable_fp = src_filter->mode;
+	if (src_filter->mode & MON_FILTER_PASS) {
+		dst_filter.tlv_filter.fp_mgmt_filter = src_filter->fp_mgmt;
+		dst_filter.tlv_filter.fp_ctrl_filter = src_filter->fp_ctrl;
+		dst_filter.tlv_filter.fp_data_filter = src_filter->fp_data;
+		dst_filter.tlv_filter.enable_fp = 1;
+	}
+	if (src_filter->mode & MON_FILTER_OTHER) {
+		dst_filter.tlv_filter.mo_mgmt_filter = src_filter->mo_mgmt;
+		dst_filter.tlv_filter.mo_ctrl_filter = src_filter->mo_ctrl;
+		dst_filter.tlv_filter.mo_data_filter = src_filter->mo_data;
+		dst_filter.tlv_filter.enable_mo = 1;
+	}
 	dst_filter.tlv_filter.enable_md = 0;
-	dst_filter.tlv_filter.enable_mo = 0;
 
 	dp_mon_filter_show_filter(mon_pdev, mode, &dst_filter);
 
@@ -1414,6 +1424,7 @@ bool dp_mon_is_mgmt_filter_en(struct dp_pdev *pdev,
 	enum dp_mon_mgmt_frame_type frame_type = DP_MON_MGMT_MAX_FILTER;
 	struct dp_mon_subfilter *filter = &pdev->monitor_pdev->fp_subfilter;
 	struct dp_mon_mac *mon_mac =  dp_get_mon_mac(pdev, 0);
+	uint64_t filter_mask;
 
 	if (direction == IEEE80211_FC1_DIR_TODS)
 		mgmt_filter = filter->mgmt_tx_frame_filter;
@@ -1421,8 +1432,13 @@ bool dp_mon_is_mgmt_filter_en(struct dp_pdev *pdev,
 		mgmt_filter = filter->mgmt_rx_frame_filter;
 
 	if (mgmt_filter) {
-		if (mgmt_filter == DP_MON_MGMT_FRAME_TYPE_ALL)
-			return true;
+		if (mgmt_filter == DP_MON_MGMT_FRAME_TYPE_ALL) {
+			if (!filter->connected_beacon_interval)
+				return true;
+			filter_mask = DP_MON_MGMT_MAX_FILTER - 1;
+		} else {
+			filter_mask = mgmt_filter;
+		}
 
 		subtype = dot11hdr->i_fc[0] & QDF_IEEE80211_FC0_SUBTYPE_MASK;
 		connected_bssid = dp_mon_is_connected_bssid(pdev,
@@ -1431,7 +1447,7 @@ bool dp_mon_is_mgmt_filter_en(struct dp_pdev *pdev,
 		if (subtype != QDF_IEEE80211_FC0_SUBTYPE_BEACON) {
 			frame_type = DP_MON_MGMT_CONNECT_NO_BEACON;
 		} else if (subtype == QDF_IEEE80211_FC0_SUBTYPE_BEACON &&
-			connected_bssid) {
+			   connected_bssid) {
 			if (filter->connected_beacon_interval) {
 				if (bcn_cnt >= mon_mac->nth_beacon) {
 					frame_type = DP_MON_MGMT_CONNECT_BEACON;
@@ -1446,7 +1462,7 @@ bool dp_mon_is_mgmt_filter_en(struct dp_pdev *pdev,
 			frame_type = DP_MON_MGMT_CONNECT_SCAN_BEACON;
 		}
 
-		if (frame_type & mgmt_filter)
+		if (filter_mask & frame_type)
 			return true;
 	}
 	return false;
