@@ -34,6 +34,14 @@ wifi_session() {
         /system/bin/timeout -k 2 18 /system/bin/app_process /system/bin OPAirShareSessionWifi "$1" "$STATE/session-wifi" 8>&-
 }
 
+# [port-W] OPPO's own share-visibility switch drives AirDrop. Measured mapping
+# of settings/system/oshare_state: 1 = 所有人 (everyone, the 10-minute mode),
+# 2 = 仅限联系人 (contacts), 0 = 接收关闭 (off). oshare_active_state follows it
+# (1/0) and oshare_permission_state stays 1, so state is the one to read.
+oshare_everyone() {
+    [ "$(/system/bin/settings get system oshare_state 2>/dev/null)" = 1 ]
+}
+
 foreground_state() {
     SHARE_MODE=$(active_share_mode)
     activities_file="$STATE/foreground-$$.txt"
@@ -263,8 +271,16 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
     # share UI is open, so idle Wi-Fi runs at full speed and the device becomes
     # discoverable when the user asks for it (the same rule iOS applies to
     # itself). Without the marker the old resident behaviour is unchanged.
+    # Prepare the coexistence session when any of these holds:
+    #   - the share UI is open (any visibility);
+    #   - on-demand mode is off and the user wants receive (old resident behaviour);
+    #   - on-demand mode is on and OPPO's visibility is 所有人, so the tablet stays
+    #     discoverable in the background and the peer can push to it.
+    # Leaving 所有人, or choosing 仅限联系人 / 接收关闭, releases the session and
+    # returns full Wi-Fi speed.
     if [ "$foreground" = open ] ||
-       { [ "$receive_eligible" = 1 ] && [ ! -e "$STATE/ondemand-pas" ]; }; then
+       { [ "$receive_eligible" = 1 ] && [ ! -e "$STATE/ondemand-pas" ]; } ||
+       { [ -e "$STATE/ondemand-pas" ] && oshare_everyone; }; then
         off_samples=0
         if [ ! -e "$STATE/ui-session" ]; then
             # Requested coexistence never mutates association/autojoin. When
