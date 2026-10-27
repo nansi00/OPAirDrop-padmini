@@ -238,6 +238,55 @@ service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh sta
 
 ---
 
+### P0 — 回调 APK 曾长期携带 5.36MB 全零的 classes2.dex
+
+**这是本移植此前最严重、最隐蔽的缺陷。** 已发布并安装的回调 APK 里
+`classes2.dex` 是 5,355,828 字节的 `0x00`：
+
+```
+原始 base-app-callback : magic="dex\n039"  file_size=5,355,824  class_defs=5279
+已发布/挂载           : 前 32 字节全 0x00  file_size=5,355,828  class_defs=0
+```
+
+大小看起来正常（相差 4 字节），只查文件长度根本发现不了，必须读 dex 头。
+
+**根因**：`apktool b` 复用了 `decoded_clean/build/` 里的旧缓存。日志只打
+`Checking whether sources has changed...` 就跳到资源阶段，smali 根本没重编，
+而缓存里那份是坏的（很可能是更早一次 OOM 留下的）。删掉 `build/` 后重建即正常：
+
+```bash
+rm -rf _dev/decoded_clean/build
+java -Xmx4g -jar _dev/tools/apktool.jar b _dev/decoded_clean -o rebuilt.apk
+# 必须校验：classes2.dex magic 为 "dex\n" 且 class_defs=5279
+```
+
+**为什么它长期没被发现**：应用照常运行。ART 没有 dalvik-cache 也没有 oat 目录，
+坏 dex 被跳过而应用仍能从其余 dex 起来，所以现象是"能跑"但**所有针对 classes2 的补丁
+全部失效** —— 包括 `byt.q(Z)` 的 autojoin 补丁。之前"补丁明明在、运行时却是 false"
+的谜团就是它。
+
+**加固**：`build/splice_dex2.py` 现在会校验三件事 —— 新 dex 必须是合法 dex、
+`class_defs` 必须与原 dex 相等、拼接后除了 `classes2.dex` 不允许任何条目变化。
+不满足直接报错退出，不会产出坏包。
+
+### P0 — autojoin 的第二个写入点（进行中）
+
+修好 dex 后确认补丁**已经生效**。强制重启 mosey 并立刻采样：
+
+```
+启动后立即: API name=AutojoinGlobal ... toggleState=true   tid=4752
+8 秒后    : API name=AutojoinGlobal ... toggleState=false  tid=7337
+```
+
+`byt.q(Z)` 已被改成恒传 `true`，所以第二次（tid 7337）**不可能**经过 `byt.q`，
+进程内还有第二条写入路径。两者 uid 都是 10048（mosey 进程）。
+LSPosed 的 OShare 模块注入的正是这个进程，是首要嫌疑。
+
+下一步验证（需一次重启）：临时关闭 OShare 对 mosey 的 LSPosed 作用域，
+观察 `toggleState` 是否不再变成 false。若确认，则需在 OShare 模块侧处理，
+或让模块用 root `app_process` 周期性地把 autojoin 置回 true
+（模块已有 `session-wifi.jar` 这套 app_process 基础设施可复用）。
+
 ### P0 — 开机不自动连 WiFi：mosey 启动时关掉了系统全局 autojoin
 
 **现象**：开机后 WiFi 不自动连接，但手动点一下能连上、且连上后稳定。
