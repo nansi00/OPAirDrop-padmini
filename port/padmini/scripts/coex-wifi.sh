@@ -97,7 +97,21 @@ coex_wifi_read() {
 # Coexistence is always enabled and follows every supported STA band.
 coex_scope() { echo auto; }
 coex_requested() { return 0; }
-coex_wifi_eligible() { coex_wifi_read; }
+coex_wifi_eligible() {
+    coex_wifi_read || return 1
+    # [port-P] Radio on but not associated must not arm the session. While a PAS
+    # vdev exists an unassociated STA scan is rejected outright
+    # (wlan_hdd_scan.c:539), so arming here removes the only way back: no scan,
+    # no association, no way to connect, and the session never releases because
+    # the disconnection is what would release it. Skip arming and let the
+    # framework associate first; the class turns same149 within seconds and the
+    # session arms then.
+    #
+    # class=disabled (radio off, i.e. the deliberate no-Wi-Fi mode) is still
+    # eligible on purpose: that mode exists to provide AirDrop without Wi-Fi.
+    [ "$coex_wifi_class" = disconnected ] && return 1
+    return 0
+}
 
 coex_available() {
     coex_requested && [ ! -e "$STATE/coex-wifi-blocked" ] &&

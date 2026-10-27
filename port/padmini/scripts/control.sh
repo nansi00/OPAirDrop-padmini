@@ -59,6 +59,12 @@ resume_wifi_hal() {
         rm -f "$STATE/hal-paused"
         startup_trace HAL_RUNNING
     fi
+    # [port-Q] Explicit success. Without this the function returns same_boot's
+    # status when hal-paused belongs to another boot, i.e. when there is simply
+    # nothing to resume. Callers treat a non-zero return as fatal and do
+    # 'touch disabled; exit 5', which disables the module permanently after an
+    # ordinary reboot. Observed exactly that on a clean 2.0.1 install.
+    return 0
 }
 restore_session_wifi() {
     performance_restore
