@@ -150,6 +150,8 @@ provider_failures=0
 provider_ready=0
 receive_published=0
 receive_samples=10
+# [port-O] rate limit for the Wi-Fi radio restore retry
+wifi_keep_hold=0
 # [port-M] rate limit for the autojoin re-assert (one app_process launch per hold)
 autojoin_hold=0
 while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
@@ -170,6 +172,20 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
         sleep 1;continue
     fi
     /system/bin/sh "$MODDIR/bin/coex-session.sh" tick 8>&- || echo 'COEX_RX_RETRY: retaining session'
+    # [port-O] The module switches the radio off during the driver swap. If the
+    # restore does not take, the user is left with no Wi-Fi and no way back: a
+    # scan while PAS is armed is rejected outright (wlan_hdd_scan.c:539
+    # "Passthru mode active - rejecting scan req"), so Settings shows no
+    # networks at all and nothing can be joined by hand. Re-enable the radio
+    # when the saved startup state says Wi-Fi should be on.
+    if [ "$wifi_keep_hold" -gt 0 ];then wifi_keep_hold=$((wifi_keep_hold-1));fi
+    if [ "$wifi_keep_hold" = 0 ] && [ ! -e "$STATE/startup-incomplete" ] &&
+       [ "$(cat "$STATE/wifi-before" 2>/dev/null || echo 0)" = 1 ] &&
+       [ "$(wifi_state 2>/dev/null || echo 1)" = 0 ];then
+        echo 'WIFI_RADIO_OFF_RESTORING'
+        framework timeout 8 svc wifi enable >/dev/null 2>&1 || true
+        wifi_keep_hold=20
+    fi
     # [port-M] mosey turns the framework's global autojoin off when its provider
     # starts, and an LSPosed module scoped to mosey causes a second call that
     # never goes through mosey's patched byt.q(Z). Once off, the framework stops

@@ -534,6 +534,36 @@ supervisor 随即 suspend 会话（`COEX_WIFI_SUSPENDED reason=wifi_disabled`）
 
 ---
 
+### P0 — Wi-Fi 关闭 + PAS 武装 = 扫不到任何网络（死锁）
+
+**现象**：设置里搜不到任何 Wi-Fi，也无法手动选网。用户感知为"Wi-Fi 消失了"，本能反应是重启。
+
+**机制**：两条已知事实叠加成死锁。
+
+1. `wlan_hdd_scan.c:539` —— 只要 PAS vdev 存在而 STA 未关联，扫描请求**整条被拒**
+   （`Passthru mode active - rejecting scan req`），所以列表是空的。
+2. 模块启动时为换驱动会 `svc wifi disable`，若恢复没生效，radio 就一直关着。
+
+于是：radio 关 → 没有连接 → PAS 已武装 → 扫描被拒 → 无法选网 → 永远连不上。
+**必须先有连接才能武装会话；一旦会话武装而连接又丢了，就再也扫不到网。**
+
+**`wifi-before` 快照的坑**：`$STATE/wifi-before` 是**启动那一刻**的快照，不是用户偏好。
+如果上一次关机时 Wi-Fi 是关的，这个值就是 0，于是以后每次启动模块都认为"用户不要 Wi-Fi"，
+即使后来手动打开过也不会更新它。这次就是这个情况：`wifi-before=0`、`settings wifi_on=0`。
+
+**已加的保护（[port-O]）**：`ui-lifecycle.sh` 主循环里，若 `wifi-before=1` 而 `wifi_state=0`，
+就重新 `svc wifi enable`（限速 20 拍）。**但它对上面那个场景无效** —— 因为 `wifi-before` 本身就是 0，
+条件不成立。它只覆盖"启动时 Wi-Fi 是开的、但恢复失败"这一类。
+
+**眼下有效的恢复手段**：`svc wifi enable`（有保存的网络就会自动连，因为 autojoin 已被 [port-M] 保住）。
+实测 `svc wifi enable` 后 24~36 秒连上，之后 PAS 会自动重新武装。
+若 `svc wifi enable` 也无效，才需要重启。
+
+**真正的修法（未做）**：radio 关闭期间应当**释放 PAS 会话**，让扫描恢复；Wi-Fi 回来后再重新武装。
+目前会话只做"准入释放"（suspend），PAS 仍是 armed，所以扫描照旧被拒。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
