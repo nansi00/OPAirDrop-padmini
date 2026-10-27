@@ -161,7 +161,13 @@ restore_owned() {
     restore_state_allowed || return 3
     /system/bin/sh "$MODDIR/bin/provider.sh" release
     stop_native || return $?
-    restore_session_wifi || return 8
+    # [port-R] Do not abort the stack restore when only the saved Wi-Fi session
+    # state cannot be replayed. restore_session_wifi needs the mosey app alive to
+    # succeed; if it fails here the driver was left half swapped (patched qca and
+    # wonder still loaded), and the next start then rejects that state with
+    # exit 3, so the only way back was a reboot. Restoring the modules matters
+    # more than replaying a Wi-Fi snapshot.
+    restore_session_wifi || echo 'RESTORE_SESSION_WIFI_FAILED: continuing with stack restore'
     # [port] unload wonder only when it is ours; the ROM one must stay.
     if loaded wonder && [ "$(module_note wonder)" = "$NOTE_wonder" ]; then rmmod wonder || return 10; fi
     framework svc wifi disable
@@ -275,7 +281,12 @@ case "${1:-status}" in
         [ -z "$(pidof mosey_server || true)" ] || { echo 'Existing native server; use explicit adopt only for verified state'; exit 3; }
         grep -q '^qca_cld3_wcn7750 13520896 ' /proc/modules || exit 3
         # [port] stock wonder holds mac80211, so refcnt is 1 on this device.
-        grep -q '^mac80211 1163264 1 ' /proc/modules || exit 3
+        # [port-R] Accept 0 as well. restore_owned() drops stock wonder and never
+        # puts it back, so after one stop/start cycle the refcount is 0 and this
+        # check rejected a state that was otherwise identical to stock, making a
+        # reboot the only way back. The swap rmmods mac80211 a few lines down
+        # anyway, so an unused mac80211 is strictly easier to unload, not harder.
+        grep -qE '^mac80211 1163264 [01] ' /proc/modules || exit 3
         [ "$(module_note qca_cld3_wcn7750)" = "$STOCK_NOTE_qca_cld3_wcn7750" ] || exit 3
         [ "$(module_note mac80211)" = "$STOCK_NOTE_mac80211" ] || exit 3
         loaded icnss2 || exit 3

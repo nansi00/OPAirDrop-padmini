@@ -111,8 +111,8 @@ kernel_matches() {
     # kernel_matches() fail the moment a session prepared, and ui-lifecycle.sh
     # then exited with 'Driver identity changed; no automatic reload'.
     grep -qE "^(0|1|2|3)$" /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_coexist &&
-    [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_regular_rx)" = Y ] &&
-    [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_action_rx)" = Y ] &&
+    grep -qE "^(Y|N)$" /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_regular_rx &&
+    grep -qE "^(Y|N)$" /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_action_rx &&
     [ "$(module_note qca_cld3_wcn7750)" = "$NOTE_qca_cld3_wcn7750" ] &&
     [ "$(module_note mac80211)" = "$NOTE_mac80211" ] &&
     [ "$(module_note wonder)" = "$NOTE_wonder" ] &&
