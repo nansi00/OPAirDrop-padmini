@@ -150,6 +150,8 @@ provider_failures=0
 provider_ready=0
 receive_published=0
 receive_samples=10
+# [port-M] rate limit for the autojoin re-assert (one app_process launch per hold)
+autojoin_hold=0
 while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
       [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ]; do
     kernel_matches || { echo 'Driver identity changed; no automatic reload'; exit 6; }
@@ -168,6 +170,20 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
         sleep 1;continue
     fi
     /system/bin/sh "$MODDIR/bin/coex-session.sh" tick 8>&- || echo 'COEX_RX_RETRY: retaining session'
+    # [port-M] mosey turns the framework's global autojoin off when its provider
+    # starts, and an LSPosed module scoped to mosey causes a second call that
+    # never goes through mosey's patched byt.q(Z). Once off, the framework stops
+    # picking networks: a session rebuild drops the STA and nothing re-associates
+    # it, so Wi-Fi looks dead until the user taps the network. Re-assert the flag
+    # periodically; it is a single binder call and idempotent, so the cost is one
+    # app_process launch every autojoin_hold ticks.
+    if [ "$autojoin_hold" -gt 0 ];then autojoin_hold=$((autojoin_hold-1));fi
+    if [ "$autojoin_hold" = 0 ];then
+        if ! /system/bin/sh "$MODDIR/bin/autojoin.sh" ensure 8>&-;then
+            echo 'AUTOJOIN_KEEP_FAILED: continuing'
+        fi
+        autojoin_hold=30
+    fi
     if [ "$coex_recover" = 1 ];then
         # Close admission immediately, including while the share UI is open.
         # Busy/unknown transfers retain the provider, RX host and snapshots.

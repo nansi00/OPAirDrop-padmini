@@ -6,7 +6,7 @@
 
 - 英文技术文档（根因逐条分析）：[`README.md`](README.md)
 - **后续开发文档**（编译/改脚本/改 APK/打包/调试/未完成事项）：[`DEVELOPMENT.zh-CN.md`](DEVELOPMENT.zh-CN.md)
-- 发行包：[`release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip`](release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip)
+- 发行包：[`release/OPAirDrop-KSU-v2.0.1-padmini-OPD2515.zip`](release/OPAirDrop-KSU-v2.0.1-padmini-OPD2515.zip)
 
 ---
 
@@ -136,10 +136,10 @@ TransferState(... transferJob=dyz{Completed}, isTransferFinished=true ...)
 
 | 项目 | 值 |
 | --- | --- |
-| 文件 | `release/OPAirDrop-KSU-v2.0.0-padmini-OPD2515.zip` |
-| 版本 | `v2.0.0-padmini`，`versionCode=20000`（可从 `1.0.31-port1` 覆盖升级） |
-| 体积 | 15,166,830 字节（14.46 MB），91 个条目 |
-| SHA-256 | `bbe340e671a134a0d88df67e439df52d74b7021413158590bcd8a00dbb522182` |
+| 文件 | `release/OPAirDrop-KSU-v2.0.1-padmini-OPD2515.zip` |
+| 版本 | `v2.0.1-padmini`，`versionCode=20001`（可从 `1.0.31-port1` 覆盖升级） |
+| 体积 | 15,172,293 字节（14.47 MB），92 个条目 |
+| SHA-256 | `b0bd8d80a1280c69c73a98923b78f608900d99451c4038168dda5596327afa5a` |
 
 **安装要求**
 
@@ -149,6 +149,12 @@ TransferState(... transferJob=dyz{Completed}, isTransferFinished=true ...)
 - 首次安装后**重启一次**，驱动与原生服务会自动启动
 
 **包内与运行环境的等价性**：包内 86 个运行时文件（`bin/`、`payload/`（含 19.9MB 的补丁内核）、`system/`、`companion/`、`webroot/` 等）与设备上已验证可用的一份**逐字节一致**；只有 `module.prop`、`build-info.json`、`README.md`、`CHANGELOG.md`、`SHA256SUMS` 五个元数据文件是本次新写的。
+
+**v2.0.1 修复的三件事**：
+
+1. 回调 APK 的 `classes2.dex` 曾是 5.36MB 全零 —— 应用照常能跑，但所有落在 classes2 里的补丁静默失效（详见 `CHANGELOG.md`）。
+2. 开机不自动连 WiFi —— mosey 关闭系统全局 autojoin，且 LSPosed 里作用于 mosey 的模块会从另一线程再次关闭。现由 `payload/native/autojoin-keep.jar` 配合 `bin/autojoin.sh` 每 30 拍重新确保，实测 12 秒内恢复。
+3. 会话重建后 WiFi 不再恢复 —— `kernel_matches()` 把可调参数当成了驱动身份，导致 supervisor 静默退出。
 
 **与上游发行包的差异**：上游清单里含本机不存在的 `payload/kernel/qca_cld3_peach_v2.ko`，直接沿用会让 `customize.sh` 以 `Payload integrity check failed` 中止。本包已按实际内容重新生成 `SHA256SUMS`（90 项全部自校验通过），并移除了上一次安装残留的 `gms-unlock/{mounts.list,SHA256SUMS}`（这两个文件会让安装脚本误判"已内置 GMS"从而禁用独立的 Unlock CN GMS 模块；`gms-unlock/` 在安装时本来就会被整目录重建）。
 
