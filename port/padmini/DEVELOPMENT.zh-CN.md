@@ -472,6 +472,68 @@ supervisor 随即 suspend 会话（`COEX_WIFI_SUSPENDED reason=wifi_disabled`）
 
 ---
 
+## 七点六、传输性能调优记录（v2.0.2 完成，其余全部证伪）
+
+测试方法：`tools/bench.sh`，同一台 iPhone、同一个约 100MB 文件，每次只改一个参数。
+所有运行的自然波动约 ±5%（实测 2608 / 3143 / 3090 / 3060 KB/s），**低于该幅度的差异不算收益**。
+
+| 参数 | 取值对比 | 结果 | 结论 |
+| --- | --- | --- | --- |
+| `passthru_awdl_collect_us` | 1000 → **2000** | avg **2608 → 3143 KB/s（+20%）** | ✅ **已定档并随 2.0.2 发布** |
+| `passthru_awdl_collect_us` | 2000 → 4000 | 3060 KB/s，流控 stop/wake 5 → 32 | ❌ 越过拐点 |
+| `passthru_awdl_capacity` | 32 → 64 | 1131 KB/s（比默认还低） | ❌ 在途深度不是杠杆 |
+| `passthru_awdl_lowmark` | 16 → 32 | 随 capacity 一起无效 | ❌ |
+| `passthru_awdl_tid` | -1 → 100（轮转 8 TID） | 3090 KB/s，stop/wake 5 → 43 | ❌ 固件队列不按 TID 分片 |
+| 带宽 20 → 40MHz | 打补丁放行 | 3367 KB/s（+7%，噪声级），stop/wake 150 | ❌ 收益不成立，已回滚 |
+
+**有效机制（collect_us）**：窗口从 1ms 拉到 2ms 后，更多 MSDU 合进同一个 A-MSDU ——
+单子帧聚合从 10.6% 降到 7.6%、满 5 子帧的从 47.8% 升到 69.4%，
+每帧字节数 6192 → 6740，在帧率不变的前提下直接抬高吞吐。
+
+### 架构性上限（为什么 iPhone↔iPhone 快十倍）
+
+带宽实验给出了决定性证据：**物理层翻倍只换来 2% 的每帧字节数和 13% 的帧率**。
+
+```
+真正的瓶颈 = 每帧一次"主机 → 固件"的 WMI 提交，约 2ms/帧
+而该帧的空中时间只有 0.3ms
+```
+
+加宽信道缩短的只是那 0.3ms 里的一部分，2ms 的主机往返一分不少。
+
+| | iPhone ↔ iPhone | pad → iPhone |
+| --- | --- | --- |
+| 协议栈 | 苹果原生 AWDL，**固件内实现** | **PAS 主机桥**，主机拼包 |
+| 带宽 | 80MHz | 20MHz（mosey 硬编码） |
+| 空间流 | 2×2 | 1×1 |
+| 聚合 | A-MPDU + A-MSDU | 仅 A-MSDU |
+| 帧提交 | 固件流水 | 每 MPDU 一次 WMI 调用 |
+
+**这是 PAS 方案的架构上限，靠调参跨不过去。** 唯一可能突破的方向是 A-MPDU
+（让固件一次聚合多个 MPDU、摊薄逐帧开销），但需要改驱动 TX 路径，且固件是否配合未知。
+
+### 带宽补丁的技术细节（已实现过，供后续参考）
+
+降级点不在驱动，而在 `payload/native/libopairshare_channel.so`（由 **mosey_server** 加载）：
+
+```asm
+0x53d8  mov  w11, #0x1671     ; 5745
+0x5410  cmp  w9, #2           ; 请求的是 2(40MHz) 吗
+0x5418  strh wzr, [x8]        ; ★ 改写成 0(20MHz) —— 就是这里
+0x5434  bl   log              ; 打印 "SET_FREQUENCY ... bw=2->0"
+```
+
+补丁：文件偏移 `0x1418`，`1f010079`(strh wzr,[x8]) → `1f2003d5`(nop)。
+生效判据看 dmesg：`SET_FREQUENCY: freq=5745 MHz, bandwidth=2` + `[wondertap] Channel: ... Bw=2`。
+
+**注意**：`iw dev wonder0 info` 永远显示 20MHz no-HT —— 那是 wonder.ko 的 monitor 接口，
+**不能用来判断 PAS 数据通路的带宽**，看它会误判补丁无效。
+
+前提条件（已验证满足）：AP 需为 40/80MHz。本机 AP 是 80MHz、STA 关联 ch149/80MHz/center 5775，
+所以 PAS 加宽属于"对齐已有宽度"。若 AP 只有 20MHz，强制 40MHz 会破坏共存。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
