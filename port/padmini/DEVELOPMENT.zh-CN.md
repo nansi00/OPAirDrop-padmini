@@ -238,6 +238,70 @@ service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh sta
 
 ---
 
+### P0 — Wi-Fi 被系统"永久禁用"，表现为分享一开就断网且不再自动连
+
+**这是"打开分享后 WiFi 断了"的真正原因**，与驱动无关：
+
+```
+NetworkSelectionStatus          NETWORK_SELECTION_PERMANENTLY_DISABLED
+mNetworkSelectionDisableReason  NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT
+```
+
+AOSP 的联网验证（captive portal / `NetworkMonitor`）在 STA 连着但探测包走不通时判定"无外网"，
+累计后把该网络标记为**永久禁用**，之后不再自动连接。共用射频期间 AWDL 占着 5745 信道，
+探测包很容易走不通，于是每次开分享都可能推进一次失败计数。
+
+**处置**：`settings put global captive_portal_mode 0` 关闭联网验证。实测关闭后
+`svc wifi disable/enable` 24 秒内即恢复连接（此前 112 秒都连不上）。
+
+注意这只是"不再拉黑"，并不能让共用射频期间的探测一定成功。根因仍是单射频争用。
+
+排查这一条的命令：
+
+```bash
+adb shell 'su -c "dumpsys wifi | grep -iE \"NetworkSelectionStatus|DISABLED_\"" '
+```
+
+### P0 — `passthru_sta_coexist` 只能写 3，写 2 会丢 WiFi
+
+`coex-session.sh` 写 `mode=3`，而随包驱动 `wlan_policy_mgr_opairshare_sta_coexist.h` 只定义 0/1/2：
+
+```c
+policy_mgr_opairshare_sta_coexist_enabled() -> mode == 1 || mode == 2
+..._sta_freq_allowed(sta == pas)            -> mode == 2
+```
+
+两种取值都实测过，没有一个完全正确：
+
+| 取值 | WiFi | 2.4G 扫描 | 广播 |
+| --- | --- | --- | --- |
+| 3（当前） | 稳定，会话跨 Wi-Fi 开关存活 | **丢失**，只剩 5745 | 可用 |
+| 2 | 会话重建后 STA 无法重新关联，Wi-Fi 掉 | 恢复（7 个 2.4G + 18 个 5G） | 不可用 |
+
+原因：mode 2 的语义是 "DBS plus same149 SCC"，而本机 `dbs=0 sbs=0` 没有 DBS。
+**真正的修法在内核**：让 header 承认 3 = "same149 SCC without DBS"，
+即 `enabled()` 增加 `mode == 3`、`sta == pas` 分支增加 `mode == 3`。改完需重编模块。
+
+**连带坑（已修）**：`common.sh` 的 `kernel_matches()` 曾把 `passthru_sta_coexist` 的值
+写死为 `^(0|3)$`，改成 2 后它会判定"驱动身份变了"，`ui-lifecycle.sh` 立刻
+`exit 6` 退出且不打任何别的日志。现在接受 `0|1|2|3` —— 这是可调参数，不该参与身份判定。
+
+### P0 — 部署脚本必须原子替换
+
+用 `cp -f` 覆盖设备上的脚本会**先截断再写入**。supervisor 恰好在这个窗口调用该脚本时，
+会读到半截文件并报 `syntax error: unexpected ';;'`，随后把 mosey 禁用、会话释放。
+实测踩到过一次，排查了很久才发现不是代码问题。
+
+正确做法（同目录 `mv` 是原子的）：
+
+```bash
+adb push x.sh /data/local/tmp/
+adb shell 'su -c "B=/data/adb/modules/opairshare/bin
+  cp -f /data/local/tmp/x.sh $B/.x.new && mv -f $B/.x.new $B/x.sh && chmod 755 $B/x.sh"'
+```
+
+---
+
 ## 七点五、干净安装流程（含必须两次重启）
 
 实测通过的完整流程：

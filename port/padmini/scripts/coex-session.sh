@@ -40,6 +40,19 @@ case "${1:-status}" in
         freq=$coex_wifi_frequency
         class=$coex_wifi_class
         scope=$(coex_scope)
+        # [port-K] 3 = "same149 SCC, no DBS". The shipped header
+        # wlan_policy_mgr_opairshare_sta_coexist.h only defines 0/1/2 and gates
+        # on `mode == 1 || mode == 2` and, for a same-channel pair,
+        # `mode == 2`. Mode 2 is described as "DBS plus same149 SCC" and this
+        # platform has no DBS (OPAIRSHARECOEXHW dbs=0 sbs=0); measured both ways:
+        #   mode 3 -> STA stays associated, session survives Wi-Fi toggles, but
+        #             off-channel scans are gone (2.4 GHz APs disappear)
+        #   mode 2 -> 2.4 GHz scan results return, but the STA cannot re-associate
+        #             once a session re-prepares, so Wi-Fi drops
+        # Neither is correct. The durable fix is kernel-side: teach the header
+        # that 3 means "same149 SCC without DBS" (add 3 to the enabled() test and
+        # to the sta == pas branch). Until that rebuild lands, keep 3 so Wi-Fi
+        # and AirDrop both work; the missing 2.4 GHz scan list is the lesser evil.
         mode=3
         case "$class" in
             same149) policy=same149;;

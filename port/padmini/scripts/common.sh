@@ -104,8 +104,13 @@ kernel_matches() {
     [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_awdl_target_auto)" = Y ] &&
     [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_awdl_rx_auto)" = Y ] &&
     [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_awdl_rx_rearm)" = Y ] &&
-    # [port-F] 0 outside a session, 3 while a PAS session owns the channel.
-    grep -qE "^(0|3)$" /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_coexist &&
+    # [port-F] 0 outside a session; the coexistence mode is a tunable, not part
+    # of the driver identity, so accept every documented value. [port-K] moved
+    # the session value from 3 to 2 (the only mode the shipped header honours
+    # for a same-channel STA/PAS pair); leaving this at "0|3" made
+    # kernel_matches() fail the moment a session prepared, and ui-lifecycle.sh
+    # then exited with 'Driver identity changed; no automatic reload'.
+    grep -qE "^(0|1|2|3)$" /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_coexist &&
     [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_regular_rx)" = Y ] &&
     [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/passthru_sta_action_rx)" = Y ] &&
     [ "$(module_note qca_cld3_wcn7750)" = "$NOTE_qca_cld3_wcn7750" ] &&
