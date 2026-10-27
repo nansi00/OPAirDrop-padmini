@@ -238,29 +238,63 @@ service.sh       → 等 sys.boot_completed → share-mode.sh → control.sh sta
 
 ---
 
-### P0 — Wi-Fi 被系统"永久禁用"，表现为分享一开就断网且不再自动连
+### P0 — 开机不自动连 WiFi：mosey 启动时关掉了系统全局 autojoin
 
-**这是"打开分享后 WiFi 断了"的真正原因**，与驱动无关：
+**现象**：开机后 WiFi 不自动连接，但手动点一下能连上、且连上后稳定。
+
+**不是网络被禁用**。`ZTE_8AFEC2`（netId 2）本身是正常的：
 
 ```
-NetworkSelectionStatus          NETWORK_SELECTION_PERMANENTLY_DISABLED
-mNetworkSelectionDisableReason  NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT
+* ID: 2 SSID: "ZTE_8AFEC2" ... Currently Connected: true  User Selected: true
+  NetworkSelectionStatus NETWORK_SELECTION_ENABLED
 ```
 
-AOSP 的联网验证（captive portal / `NetworkMonitor`）在 STA 连着但探测包走不通时判定"无外网"，
-累计后把该网络标记为**永久禁用**，之后不再自动连接。共用射频期间 AWDL 占着 5745 信道，
-探测包很容易走不通，于是每次开分享都可能推进一次失败计数。
+`dumpsys wifi` 里前两条 `NETWORK_SELECTION_PERMANENTLY_DISABLED` 属于 `XXU-STU-5G-6` 等学校网络，
+**不要**只看前几处匹配就归因（我第一次就是这么错的）。
 
-**处置**：`settings put global captive_portal_mode 0` 关闭联网验证。实测关闭后
-`svc wifi disable/enable` 24 秒内即恢复连接（此前 112 秒都连不上）。
+**真因**是全局 autojoin 在开机后被关掉：
 
-注意这只是"不再拉黑"，并不能让共用射频期间的探测一定成功。根因仍是单射频争用。
-
-排查这一条的命令：
-
-```bash
-adb shell 'su -c "dumpsys wifi | grep -iE \"NetworkSelectionStatus|DISABLED_\"" '
 ```
+10:36:29  mAutoJoinEnabled=true   mAutoJoinEnabledExternal=true
+10:36:33  mAutoJoinEnabled=false  mAutoJoinEnabledExternal=false
+```
+
+调用者记录：
+
+```
+API key=5 API name=AutojoinGlobal: uid=10048 pid=18087 toggleState=false
+```
+
+`uid=10048` = `com.google.android.mosey`。mosey 在启动时调
+`WifiManager.allowAutojoinGlobal(false)`，此后框架不再自动连接；手动连接属于用户主动请求，
+不受 autojoin 限制，所以"能连但不自动连"。
+
+**为什么表现为时好时坏**：开机时 WiFi 能否自动连，取决于它是否在 mosey 关掉 autojoin **之前**
+完成关联 —— 这是一场竞速。赢了就正常，输了就得手动连。
+
+**已确认的事实**（排查到这一步为止）：
+
+| 检查项 | 结果 |
+| --- | --- |
+| 挂载的回调 APK | `callback_system_sha=2c76245c…`，正是我们打补丁那份 |
+| 运行中 APK 的 `classes2.dex` | `8f400757…`，与 `base-autojoin-patched.apk` 一致 |
+| 全 APK 的 `allowAutojoinGlobal` 调用点 | 只有 `smali_classes2/byt.smali:1010` 一处，已插 `const/4 p1, 0x1` |
+| OShare LSPosed 模块是否碰 autojoin | 否（其 dex 里没有任何 autojoin 字样） |
+
+**矛盾点（未解决）**：补丁在、调用点唯一、模块不碰，但运行时依然被写成 `false`。
+尝试反编译运行中的 APK 回验方法体时，apktool 解码不完整（只产出 648 个 smali，
+`smali_classes2/byt.smali` 都不存在），所以**证据链断在这里，不能下结论**。
+
+**两条可行修法**：
+
+1. **脚本层（快，确定性赢下竞速）**：在 `control.sh` 里，`provider.sh ensure`（启动 mosey）
+   之前先等 STA 完成关联（`ip -4 addr show wlan0` 有地址）。autojoin 此时仍为 true，
+   WiFi 必然连上；之后 mosey 关掉 autojoin 不会断开已有连接。
+2. **应用层（治本，重）**：重新构建回调 APK，且**必须用反编译回验 `byt.q(Z)` 的方法体**
+   确认 `const/4 p1, 0x1` 真的在 dex 里，再部署。上次"改完就上"已经证明不可靠。
+
+**已排除的干扰项**：`settings put global captive_portal_mode 0` 对"不自动连"这个症状无关。
+它是为另一件事准备的（学校网络因无外网验证失败被永久禁用），保留无害，但**不要**把它当成此问题的修复。
 
 ### P0 — `passthru_sta_coexist` 只能写 3，写 2 会丢 WiFi
 
