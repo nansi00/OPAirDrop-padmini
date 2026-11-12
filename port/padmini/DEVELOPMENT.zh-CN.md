@@ -564,6 +564,72 @@ supervisor 随即 suspend 会话（`COEX_WIFI_SUSPENDED reason=wifi_disabled`）
 
 ---
 
+## 七点七、传输速率调优第二轮（v2.0.8 完成，架构天花板已确认）
+
+### 全部杠杆与实测结果
+
+测量方法：pad → iPhone，同一份 100 MB 文件，`opairshare_agg_stats` 每秒采样，
+用 1 秒增量算速率、用 `aggregates` 增量算提交间隔。
+
+| 杠杆 | 取值 | 结果 | 结论 |
+| --- | --- | --- | --- |
+| `passthru_awdl_backpressure` | 1 → **0** | 2.33 → **2.75 MB/s**（+18%） | ✅ 已固化进 v2.0.8 |
+| `passthru_awdl_capacity` | 32 → 64 | 2.75 → **2.34 MB/s**（−15%） | ❌ 并发不是杠杆 |
+| `passthru_awdl_rate_mbps` | 54 → **6**（降 9 倍） | 2.75 → **2.75 MB/s**（无变化） | ❌ 该参数在 `phy=3` 下不生效 |
+| `passthru_awdl_amsdu_max/bytes` | 5/7935 → 8/11454 | insmod 直接失败 | ❌ 硬范围 2..5 / 128..7935，已顶格 |
+| 信道宽度 | 20 → 40MHz | +7%（流控抖动 30 倍） | ❌ 噪声内 |
+
+累计：**1.25 → 2.75 MB/s（2.2 倍）**。
+
+### `opairshare_tx_metrics` 直方图的正确读法（关键）
+
+分桶上限（`wma_opairshare_metrics.h:32`）：
+`100µs, 500µs, 1ms, 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 1s`
+
+实测（17,535 次提交）：
+
+```
+wmi_prepare  bins=0,0,0,108,861,14019,2315,206,27   ← 14019 次落在 10–25ms
+queue        bins=42953,7341,4250,20755,…            ← 绝大多数 ≤100µs，几乎不排队
+prepare/call                                          ← 12µs / 27µs
+peak_native_live = 20
+```
+
+**注意一个容易算错的陷阱**：用「吞吐倒数」算出的 2.36 ms 是**提交间隔**，不是单次延迟。
+单次 `wmi_prepare` 是 **10–25 ms**，两者差 8 倍，说明有约 8 个提交同时在飞。
+早期据此得出"每次提交有 2ms 固定开销"的结论是错的，实际形态是"流水线并行但并行度不够"。
+
+### 为什么加并发也不行
+
+`capacity` 翻倍后聚合/秒从 424 降到 366 —— 多塞进去的帧只增加排队和介质竞争。
+结合 `rate=6` 对吞吐毫无影响（说明离速率上限极远），瓶颈定位为：
+
+> **固件在 WMI mgmt-tx 通道上就是"一次一个 TXOP"，主机侧怎么调都进不去。**
+
+### A-MPDU 判定：当前架构不可行
+
+AWDL 数据帧走 `WMI_MGMT_TX_SEND_CMDID`（`wmi_unified_tlv.c:5210/5231`），
+**一个 WMI 命令只带一个 802.11 帧（一个 MPDU）**，没有 MPDU 列表、没有 BA/TID 字段。
+所谓"5 个 MSDU 聚合"是主机在一条 MPDU 内拼的 A-MSDU，不是 A-MPDU。
+且 BA 只有接收方向（`wma_opairshare_awdl_ba.h` 全是处理对端 ADDBA），发送侧没有块确认会话。
+
+要 A-MPDU 必须：把 AWDL 数据从 mgmt 通道改到数据面（`ucfg_dp_start_xmit`，
+`wlan_hdd_tx_rx.c:676` 已有 fallback 分支）+ 新建我方 ADDBA Request/Response + 挂 TID 队列，
+让固件的 TCL 去聚成 A-MPDU。**这是重做 TX，不是开关。**
+
+### 外部参照
+
+`retropineaple/ForbiddenItlwm`（黑苹果 AX211，给 macOS 提供真实 AWDL radio，由 Apple 栈驱动）
+实测 Mac→iPhone **约 22 MB/s**，条件是 **ch149 @ 80MHz**；iPhone 在别的 5G 信道约 15，
+该信道繁忙约 6。差距来自：Apple 栈原生 A-MPDU + 80MHz + 无逐帧主机往返。
+
+### 结论
+
+调参阶段结束。想再上一个数量级只能重做 TX 路径（数据面 + TX BA），
+建议作为独立里程碑，不要在主力设备上边用边改 —— BA 配错的表现是"能连但大量重传"，极难定位。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
