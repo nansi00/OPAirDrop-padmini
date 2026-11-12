@@ -41,6 +41,10 @@ static bool passthru_dp_tx_peer_id;
 module_param(passthru_dp_tx_peer_id, bool, 0644);
 MODULE_PARM_DESC(passthru_dp_tx_peer_id, "PAS passthru TCL TX unicast peer_id assist");
 
+static bool passthru_dp_tx_bss_peer;
+module_param(passthru_dp_tx_bss_peer, bool, 0644);
+MODULE_PARM_DESC(passthru_dp_tx_bss_peer, "PAS passthru TCL TX route unicast via vdev BSS peer");
+
 static atomic64_t opas_dp_tx_submit;
 static atomic64_t opas_dp_tx_submit_traced;
 static atomic64_t opas_dp_tx_host_drop;
@@ -10072,6 +10076,33 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 			if (trace_now)
 				pr_info("PASSTHRUTX: peer miss ra=%pM\n", ra);
 		}
+	}
+
+	/* [port-3a2] BSS-peer override: multicast provably transmits through
+	 * the vdev BSS peer while the NAN data peer's TQM queues never
+	 * schedule. Route unicast raw frames through the BSS peer too; the
+	 * raw MPDU carries the real RA, the peer only picks the TQM queue.
+	 */
+	if (READ_ONCE(passthru_dp_tx_bss_peer) && msdu_info.is_unicast) {
+		struct dp_peer *bss_peer;
+		struct dp_txrx_peer *btp;
+
+		peer_id = HTT_INVALID_PEER;
+		qdf_spin_lock_bh(&vdev->peer_list_lock);
+		TAILQ_FOREACH(bss_peer, &vdev->peer_list, peer_list_elem) {
+			btp = dp_get_txrx_peer(bss_peer);
+			if (btp && btp->bss_peer &&
+			    btp->peer_id != HTT_INVALID_PEER) {
+				peer_id = btp->peer_id;
+				break;
+			}
+		}
+		qdf_spin_unlock_bh(&vdev->peer_list_lock);
+		if (trace_now)
+			pr_info("PASSTHRUTX: bss route peer_id=%u ra=%pM\n",
+				peer_id, qdf_nbuf_data(nbuf) + 4);
+		atomic64_inc(peer_id != HTT_INVALID_PEER ?
+			     &opas_dp_tx_peer_hit : &opas_dp_tx_peer_miss);
 	}
 
 	nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info, peer_id, NULL);
