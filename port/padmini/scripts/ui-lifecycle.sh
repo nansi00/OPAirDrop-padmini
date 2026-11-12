@@ -169,7 +169,22 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
     kernel_matches || { echo 'Driver identity changed; no automatic reload'; exit 6; }
     if ! same_boot "$STATE/server-boot" ||
        ! pid_is "$(cat "$STATE/server.pid" 2>/dev/null || true)" '/system_ext/bin/mosey_server'; then
-        echo 'Native server lost; explicit recovery required'; exit 6
+        # [port-AB] Recover in place instead of exiting. Exiting here left the
+        # module unable to re-arm after a hard Wi-Fi drop or a driver reload that
+        # took mosey_server with it: nothing else restarts this loop until the next
+        # boot, so Wi-Fi could come back and AirDrop would stay dead. control.sh
+        # start takes the same-boot fast path, restarts the native server when it
+        # is missing and re-activates the provider, which is exactly the recovery
+        # needed. Exit only if that fails, so service.sh's counter still applies.
+        echo 'Native server lost; attempting in-place recovery'
+        if /system/bin/timeout 120 /system/bin/sh "$MODDIR/bin/control.sh" start \
+             >> "$STATE/supervisor.log" 2>&1; then
+            echo 'NATIVE_SERVER_RECOVERED'
+            sleep 2
+            continue
+        fi
+        echo 'Native server recovery failed; exiting so service.sh counts it'
+        exit 6
     fi
     printf '%s %s\n' "$(boot_id)" "$$" > "$STATE/supervisor-ready"
     if ! apply_share_mode;then
