@@ -45,6 +45,10 @@ static bool passthru_dp_tx_bss_peer;
 module_param(passthru_dp_tx_bss_peer, bool, 0644);
 MODULE_PARM_DESC(passthru_dp_tx_bss_peer, "PAS passthru TCL TX route unicast via vdev BSS peer");
 
+static bool passthru_dp_tx_raw;
+module_param(passthru_dp_tx_raw, bool, 0644);
+MODULE_PARM_DESC(passthru_dp_tx_raw, "PAS passthru TCL TX submit unicast as marked raw MPDU");
+
 static atomic64_t opas_dp_tx_submit;
 static atomic64_t opas_dp_tx_submit_traced;
 static atomic64_t opas_dp_tx_host_drop;
@@ -10039,11 +10043,38 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (trace_now) {
 		atomic64_inc(&opas_dp_tx_submit_traced);
 		fc_p = qdf_nbuf_data(nbuf);
-		pr_info("PASSTHRUTX: submit vdev=%u len=%u rtlen=%u fc=%02x%02x ra=%pM ta=%pM uni=%u ftype=%u tid=%u\n",
+		pr_info("PASSTHRUTX: submit vdev=%u len=%u rtlen=%u fc=%02x%02x ra=%pM ta=%pM uni=%u ftype=%u tid=%u encap=%u\n",
 			vdev->vdev_id, (uint32_t)qdf_nbuf_len(nbuf), rtlen,
 			fc_p[0], fc_p[1], fc_p + 4, fc_p + 10,
 			msdu_info.is_unicast, msdu_info.frame_type,
-			msdu_info.tid);
+			msdu_info.tid, vdev->tx_encap_type);
+	}
+
+	/* [port-3a3] Raw-MPDU route: submit unicast frames through
+	 * dp_tx_prepare_raw / dp_tx_send_msdu_multiple so the descriptors are
+	 * marked raw, mirroring the vdev->tx_encap_type == raw branch of
+	 * dp_tx_send. Plain single-descriptor submission leaves the frame
+	 * unmarked and firmware never schedules it.
+	 */
+	if (READ_ONCE(passthru_dp_tx_raw) && msdu_info.is_unicast) {
+		struct dp_tx_seg_info_s seg_info = {0};
+
+		nbuf = dp_tx_prepare_raw(vdev, nbuf, &seg_info, &msdu_info);
+		if (!nbuf) {
+			if (trace_now)
+				pr_info("PASSTHRUTX: raw prep drop (raw stats)\n");
+			return NULL;
+		}
+		nbuf = dp_tx_send_msdu_multiple(vdev, nbuf, &msdu_info);
+		if (qdf_unlikely(nbuf && msdu_info.frm_type == dp_tx_frm_raw))
+			dp_tx_raw_prepare_unset(soc, nbuf);
+		if (nbuf) {
+			atomic64_inc(&opas_dp_tx_host_drop);
+			if (trace_now)
+				pr_info("PASSTHRUTX: raw path host drop len=%u\n",
+					(uint32_t)qdf_nbuf_len(nbuf));
+		}
+		return nbuf;
 	}
 
 	/* [port-3a] Unicast data to the WMA-created target peer: give TCL
