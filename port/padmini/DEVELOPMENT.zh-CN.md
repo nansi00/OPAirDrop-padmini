@@ -750,6 +750,78 @@ iPhone 能收到数据帧（哪怕速率没提升）就是里程碑；3b/3c 在 
 
 ---
 
+## 七点十、2026-11-12 夜：`control.sh stop` 死锁、恢复过程与两处修复
+
+这一节记录的是一次**把设备网络栈打死**的事故，以及从中修掉的两个真实缺陷。事故不是
+AirDrop 功能问题，而是模块卸载顺序问题，任何人在本机反复 `stop/start` 都会撞上。
+
+### 事故链（时间来自设备 `dmesg` 与 `ps` etime）
+
+1. 21:53 `control.sh stop` 第一次执行，返回 **rc=6**，栈完全没动（模块、接口全在）。
+2. 定位：`stop_native()` 里 `framework service check` 报 `found`，但 `mosey_server`
+   早已被前面的实验 `kill -9`。servicemanager 仍保留包 manifest 声明的条目，于是
+   `service call … i32 1 i32 4` 返回异常 → `return 6` → `restore_owned` 整体中止。
+   **驱动仍是补丁版、WiFi 仍开着、mosey 已死**：半残状态。
+3. 打 `[port-AD]` 补丁（无进程则跳过 binder call）后重试，这次跑过了 `stop_native`，
+   卡在 **`rmmod wonder`**，一卡就是几分钟。
+4. 内核栈定格：
+
+```
+rtnl_lock+0x18/0x24
+unregister_netdevice_notifier+0x40/0x17c
+wonder_ssr_exit+0x1c/0x38 [wonder]
+wonder_mac80211_exit+0x34/0x50 [wonder]
+wonder_remove → platform_remove → cleanup_module [wonder]
+__arm64_sys_delete_module
+```
+
+5. `ps` 的 D 状态列表印证是**锁死而非慢**：
+
+| PID | wchan | 进程 |
+| --- | --- | --- |
+| 16252 | `rtnl_lock` | wpa_supplicant（原厂） |
+| 17454 | `rtnl_dumpit` | `ip -o link` |
+| 18996 | `rtnl_lock` | `kworker/u32:0+ipv6_addrconf` |
+| 20709 | `rtnl_lock` | `rmmod wonder` |
+
+   `rtnl_lock` 的持有者再没释放，后续所有 netdev 操作（含框架 Wi-Fi 恢复）全部堵死。
+6. 21:59 强制重启（`adb reboot`）。重启后 `qca_cld3_wcn7750` 回到原厂
+   **13520896** 字节，Wi-Fi 自动连回 `ZTE_8AFEC2`、780 Mbps，网络栈完全恢复。
+
+### 根因
+
+`restore_owned()` 原顺序是 **先 `rmmod wonder`，后 `svc wifi disable`**。此时原厂
+`wpa_supplicant` 仍在跑并持有 `rtnl_lock` 做 netdev 重配，而 wonder 的退出路径
+`wonder_ssr_exit → unregister_netdevice_notifier` 要同一把锁 —— 一个等锁、一个持锁
+不放手，`rtnl_lock` 永久泄漏。**在 netdev 活跃时卸载 mac80211 兼容层**是这次事故的
+直接原因，与 AirDrop 数据面无关。
+
+### 修复（已提交，`port/padmini/scripts/control.sh`）
+
+| 标记 | 位置 | 内容 |
+| --- | --- | --- |
+| `[port-AD]` | `stop_native()` | `pidof mosey_server` 为空时跳过 binder stop，只打印 `NATIVE_ABSENT`，不再 `return 6` |
+| `[port-AE]` | `restore_owned()` | 把 `svc wifi disable` / `wifi_wait 0` / `sleep 6` / `pause_wifi_hal` **提到 `rmmod wonder` 之前**，先摘掉竞争持锁者再卸模块 |
+
+设备上已同步到位（control.sh md5 `6fda3def230db094de0def3dd6a31ac6`，`sh -n` 通过）。
+
+### 诊断时的两个环境坑（下次别再踩）
+
+- **本 ROM 没有 `/system/bin/framework`**。`control.sh` 里能写 `framework xxx` 是靠
+  `common.sh` 的 `framework()` 函数把它映射到 `/system/bin/cmd|svc|service|pm|am`。
+  在 `adb shell` 里直接敲 `framework` 只会得到 `inaccessible or not found`（rc=127），
+  排查时必须改用 `cmd` / `svc` / `service`。
+- `su -c` 下的 PATH 含 `/system/bin`，但**不含脚本里 source 的函数**，所以任何
+  “命令明明在脚本里能跑” 的疑问，先确认它是函数还是二进制。
+
+### 与 Step 3 的关系
+
+这次死锁发生在验证 `passthru_dp_tx_raw`（3a 轮 3，raw 描述符路由）之前的卸载环节，
+**轮 3 驱动本身没有部署过**。恢复后设备处于 `disabled` 标记 + 原厂驱动状态，
+栈不会在开机时自动拉起，需要时 `control.sh start` 即可。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`

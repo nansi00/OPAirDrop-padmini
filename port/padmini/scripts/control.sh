@@ -125,9 +125,19 @@ start_native() {
 }
 stop_native() {
     if framework service check "$SERVICE" | grep -q ': found'; then
-        result=$(framework timeout 15 service call "$SERVICE" 2 i32 1 i32 4) || { echo "$result"; return 6; }
-        echo "$result" > "$STATE/native-stop.txt"
-        if echo "$result" | grep -q 'fffffff'; then echo 'Native stop reported an exception'; return 6; fi
+        # [port-AD] servicemanager keeps the declared entry even after
+        # mosey_server is gone (kill -9, crash, or a previous failed stop), so
+        # 'service check' says found while 'service call' returns an exception
+        # and this function aborted the whole restore with exit 6. That left the
+        # stack half owned and the only way out was a reboot. With no process
+        # there is no binder peer to ask, so skip the call and keep going.
+        if [ -z "$(pidof mosey_server 2>/dev/null || true)" ]; then
+            echo 'NATIVE_ABSENT: service entry present but mosey_server not running; skipping binder stop'
+        else
+            result=$(framework timeout 15 service call "$SERVICE" 2 i32 1 i32 4) || { echo "$result"; return 6; }
+            echo "$result" > "$STATE/native-stop.txt"
+            if echo "$result" | grep -q 'fffffff'; then echo 'Native stop reported an exception'; return 6; fi
+        fi
     fi
     if loaded qca_cld3_wcn7750 && [ -e /sys/module/qca_cld3_wcn7750/parameters/opairshare_bridge_pending ]; then
         [ "$(cat /sys/module/qca_cld3_wcn7750/parameters/opairshare_bridge_pending)" = 0 ] || return 7
@@ -168,12 +178,20 @@ restore_owned() {
     # exit 3, so the only way back was a reboot. Restoring the modules matters
     # more than replaying a Wi-Fi snapshot.
     restore_session_wifi || echo 'RESTORE_SESSION_WIFI_FAILED: continuing with stack restore'
-    # [port] unload wonder only when it is ours; the ROM one must stay.
-    if loaded wonder && [ "$(module_note wonder)" = "$NOTE_wonder" ]; then rmmod wonder || return 10; fi
+    # [port-AE] Quiesce framework Wi-Fi BEFORE unloading wonder. On 2026-11-12 the
+    # old order (rmmod wonder first) hard-deadlocked this device: the ROM's
+    # wpa_supplicant held rtnl_lock while reconfiguring netdevs, wonder's exit
+    # path wonder_ssr_exit -> unregister_netdevice_notifier wanted the same lock,
+    # and then wpa_supplicant, kworker/ipv6_addrconf and every ip link call piled
+    # up behind it. rtnl_lock never released, the hung tasks never recovered, and
+    # only a forced reboot brought the network stack back. Dropping the Wi-Fi
+    # session first removes the competing holder.
     framework svc wifi disable
     wifi_wait 0 || return 4
     sleep 6
     pause_wifi_hal || return 4
+    # [port] unload wonder only when it is ours; the ROM one must stay.
+    if loaded wonder && [ "$(module_note wonder)" = "$NOTE_wonder" ]; then rmmod wonder || return 10; fi
     if same_boot "$STATE/qca-swapped"; then
         if loaded qca_cld3_wcn7750 && [ "$(module_note qca_cld3_wcn7750)" = "$NOTE_qca_cld3_wcn7750" ]; then
             rmmod qca_cld3_wcn7750 || return 11
