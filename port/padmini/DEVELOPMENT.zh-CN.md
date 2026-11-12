@@ -673,6 +673,27 @@ AWDL 数据帧走 `WMI_MGMT_TX_SEND_CMDID`（`wmi_unified_tlv.c:5210/5231`），
 **目标**：把 AWDL 数据帧从"一命令一帧"的 mgmt 通道搬进数据面（TCL → 固件 TX 环形描述符），
 预期 2–4 倍以上（参照 RX 方向 5.46 MB/s 峰值与 Apple 栈 22 MB/s 的差距空间）。
 
+### 3a 免编译探针结果（2026-11-12 20:53，阴性）
+
+调查发现 3a 有一个零成本探针：`passthru_awdl_wmi_raw` 是 0644 运行时可写参数，翻成 N
+即可让 AWDL QoS 数据帧落入既有 `ucfg_dp_start_xmit → dp_tx_send_passthru` 路径
+（action/同步帧不受影响照走 mgmt bridge），peer 前置也齐（`awdl_target.h` 已建
+NAN data peer + FW MAP + AUTH）。
+
+**实机结果：失败，且与 SM8750 历史完全一致**（"原生 TCL 数据路径中的 AWDL 单播
+持续停留在提交阶段"，见 `docs/SM8750-AWDL.md`）。证据：
+- 翻参后 13.2 秒内 `sent_bytes` 仅 986（协议握手字节，数据一帧未出）；
+- metwatch 的 TX 计数只增加 action 帧（+23），无任何数据帧完成；
+- mDNS 走 AWDL 数据帧，TX 一死两侧发现互相消失（分享页搜不到 iPhone）；
+- 无任何内核报错、无 fault 标志——**帧在 TCL 提交后被静默吞掉**。
+- 翻回 Y 立即恢复（mgmt 路径完好，会话 fault=0）。
+
+结论：**"翻参数免费搬家"路线关闭**。数据帧能进 TCL 但到不了对端，死点在 DP/固件
+侧（候选：`dp_tx_send_passthru` 的 txrx_peer 查找、raw encap 模式不匹配、
+wonder txd 未被写入导致 TID 分类异常、固件对 NDI vdev 单播的 AST 缺失）。
+下一步需要**带插桩的驱动重编**（在 `dp_tx_send_passthru`/`dp_tx_send_msdu_single`
+路径加 drop-point 日志定位死点），预算 1 次重启。
+
 ### 现状关键代码位置
 
 | 位置 | 作用 |
