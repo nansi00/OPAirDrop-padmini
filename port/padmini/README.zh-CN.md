@@ -105,7 +105,7 @@ TransferState(... transferJob=dyz{Completed}, isTransferFinished=true ...)
 
 驱动（`kernel/driver/`，均已包含在本仓库）：
 
-| 文件 | `release/OPAirDrop-KSU-v2.0.7-padmini-OPD2515.zip` |
+| 文件 | `release/OPAirDrop-KSU-v2.0.8-padmini-OPD2515.zip` |
 | --- | --- |
 | `wlan_hdd_tx_rx.c` | 流控容忍单队列 PAS 网卡 |
 | `wma_dev_if.c` | `WMI_VDEV_TYPE_WIFI_PASSTHRU` → `WLAN_PEER_NDP` |
@@ -137,9 +137,9 @@ TransferState(... transferJob=dyz{Completed}, isTransferFinished=true ...)
 | 项目 | 值 |
 | --- | --- |
 | 文件 | `release/OPAirDrop-KSU-v2.0.4-padmini-OPD2515.zip` |
-| 版本 | `v2.0.7-padmini`，`versionCode=20007`（可从 `1.0.31-port1` 覆盖升级） |
-| 体积 | 15,180,873 字节（14.47 MB），93 个条目 |
-| SHA-256 | `215e8f837280e3927ae39bb52f93528b6135c083c575060276e661c717182bf5` |
+| 版本 | `v2.0.8-padmini`，`versionCode=20008`（可从 `1.0.31-port1` 覆盖升级） |
+| 体积 | 15,181,538 字节（14.48 MB），93 个条目 |
+| SHA-256 | `94a0a02f81421b90bafaf49af53433de85530363a93b64cf4924b1c0735aa4ef` |
 
 **安装要求**
 

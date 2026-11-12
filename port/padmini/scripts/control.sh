@@ -321,13 +321,20 @@ fail_cleanup() { rc=$?; trap - EXIT INT TERM; boot_id > "$STATE/restoring"; rest
         insmod "$MODDIR/payload/kernel/opairshare_wonder_provider.ko"
         boot_id > "$STATE/provider-added"
         turbo_args=$(turbo_module_args)
+        # [port-Z] Backpressure off. Measured on a 100 MB pad -> iPhone transfer,
+        # only this knob differing: 2.33 MB/s average and 2.73 ms per host
+        # submission with it on, 2.75 MB/s and 2.36 ms with it off (+18%).
+        # The remaining ~2 ms is AWDL window scheduling, not flow control.
+        # Trade-off: without completion-backed flow control a congested channel
+        # can drop frames; the transfer layer retries, and a 104 MB transfer
+        # completed with no visible loss.
         insmod "$MODDIR/payload/kernel/qca_cld3_wcn7750.ko" \
             passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_ht=1 passthru_fwtype=7 passthru_mon_rings=0 passthru_dry_run=0 \
             passthru_mon_chan_sync=1 passthru_ndi_peer=1 passthru_ndi_no_up=1 \
             passthru_mgmt_bridge=1 passthru_aux_monitor=1 passthru_tx_audit=1 \
             passthru_ndi_fw_authorize=0 passthru_awdl_wmi_raw=1 \
             passthru_awdl_target_mac="" passthru_awdl_target_auto=1 passthru_awdl_target_enable=1 passthru_awdl_target_auth=2 \
-            passthru_native_data_rx=1 passthru_awdl_backpressure=1 passthru_awdl_raw_rx=1 passthru_awdl_rate_mbps=54 \
+            passthru_native_data_rx=1 passthru_awdl_backpressure=0 passthru_awdl_raw_rx=1 passthru_awdl_rate_mbps=54 \
             passthru_awdl_host_seq=1 passthru_awdl_rx_dedup=1 passthru_awdl_attempts=3 passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 passthru_sta_coexist=0 passthru_sta_regular_rx=1 passthru_sta_action_rx=1 passthru_pas_discovery_actions=1 $turbo_args
         rmmod mac80211
         boot_id > "$STATE/mac-swapped"
