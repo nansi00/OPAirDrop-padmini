@@ -295,7 +295,11 @@ case "${1:-status}" in
         printf '%s\n' "$wifi_before" > "$STATE/wifi-before"
         boot_id > "$STATE/stack-boot"
         touch "$STATE/startup-incomplete"
-        fail_cleanup() { rc=$?; trap - EXIT INT TERM; boot_id > "$STATE/restoring"; restore_owned || true; resume_wifi_hal || true; touch "$STATE/disabled"; exec 9>&-; exit "$rc"; }
+        # [port-Y] Do not disable the module here. service.sh owns that decision now: it
+# counts consecutive failures and gives one automatic retry, so a single bad
+# boot does not leave the module off until someone notices. This trap used to
+# write disabled itself, which pre-empted the retry added in 2.0.6.
+fail_cleanup() { rc=$?; trap - EXIT INT TERM; boot_id > "$STATE/restoring"; restore_owned || true; resume_wifi_hal || true; exec 9>&-; exit "$rc"; }
         trap fail_cleanup EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
