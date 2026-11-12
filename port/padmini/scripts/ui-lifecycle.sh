@@ -207,9 +207,21 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
     if [ "$wifi_keep_hold" = 0 ] && [ ! -e "$STATE/startup-incomplete" ] &&
        [ "$(cat "$STATE/wifi-before" 2>/dev/null || echo 0)" = 1 ] &&
        [ "$(wifi_state 2>/dev/null || echo 1)" = 0 ];then
-        echo 'WIFI_RADIO_OFF_RESTORING'
-        framework timeout 8 svc wifi enable >/dev/null 2>&1 || true
-        wifi_keep_hold=20
+        # [port-AC] Tell a switched-off radio apart from a wedged framework.
+        # With global wifi_on already 1 but the framework still reporting disabled,
+        # svc wifi enable cannot help: the vendor HAL failed to start
+        # (logcat: 'WifiVendorHal: Failed to start vendor HAL', followed by
+        # WifiSelfRecovery). Retrying every hold only adds noise and load, and this
+        # log reached 53 calls in one day of session churn. Log the diagnosis once
+        # per long hold and leave the recovery to a reboot.
+        if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
+            echo 'WIFI_HAL_WEDGED: wifi_on=1 but framework reports disabled; reboot required'
+            wifi_keep_hold=60
+        else
+            echo 'WIFI_RADIO_OFF_RESTORING'
+            framework timeout 8 svc wifi enable >/dev/null 2>&1 || true
+            wifi_keep_hold=20
+        fi
     fi
     # [port-M] mosey turns the framework's global autojoin off when its provider
     # starts, and an LSPosed module scoped to mosey causes a second call that
