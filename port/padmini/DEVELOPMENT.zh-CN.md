@@ -630,6 +630,105 @@ AWDL 数据帧走 `WMI_MGMT_TX_SEND_CMDID`（`wmi_unified_tlv.c:5210/5231`），
 
 ---
 
+## 七点八、第三轮实测：瓶颈归因终论（TX 调查收档，2026-11-12）
+
+数据来源：`metwatch.sh`（30s 周期被动采样 `opairshare_tx_metrics`/`opairshare_agg_stats`）
++ `speed-history/records.jsonl` 交叉核对。**注意：records.jsonl 的 `bps` 字段实为字节/秒**，
+`average_tx_bps=956899` 是 0.96 MB/s，别按 bit 算。
+
+### 实测数据（4 次发送 + 1 次大接收）
+
+| 时间 | 方向 | 数据量 | 时长 | 平均 | 峰值 | wmi_prepare 均值 | 在飞 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 19:45 | pad→iPhone | 110 MB | 90s | 1.8 MB/s | 2.6 | 24.9 ms | 5.4 |
+| 19:48 | pad→iPhone | 65 MB | 32s | 2.0 MB/s | 4.2 | 21.1 ms | 3.8 |
+| 20:11 | **iPhone→pad** | **337 MB** | 144s | **2.35 MB/s** | **5.46** | — | — |
+| 20:18 | pad→iPhone | 66.9 MB | 70s | 0.96 MB/s | 3.51 | **5.6 ms** | **0.8** |
+
+20:18 之前那次 241 秒 61k 次"提交"是对端发 337MB 时 pad 的 TCP/协议小帧（每帧约 10B），
+不要当成发送数据。
+
+### 归因闭环（悬案的最终答案）
+
+七点七遗留的问题是：单命令 10–25ms 到底是**固件串行**（情况 A）还是**等 AWDL 窗口**（情况 B）。
+本轮 20:18 的传输给出了判别证据：
+
+1. **空载时单命令只要 5.6ms**（应用给得慢、在飞仅 0.8）→ 窗口等待很短，**情况 B 排除**；
+2. **灌满时在飞稳定 ~5、每个 25ms 总时延** → 5 个命令在固件里排队，每 5ms 消化一个 →
+   **固件串行上限 ≈200 命令/s**，情况 A 确认；
+3. 数学闭环：200 命令/s × 每命令 1×A-MSDU(≈6KB) ≈ **1.2–1.4 MB/s 持续、3.5–4.2 MB/s 峰值**，
+   与全部 TX 实测吻合；
+4. 佐证：`capacity` 32→64 实测 −15%（并发深度被固件卡在 ~5）；RX 方向（对端原生栈）
+   均值 2.35 / 峰值 5.46 MB/s，**不对称完全出在本机 TX mgmt 路径**。
+
+### 收档结论
+
+> 瓶颈 = 固件 `WMI_MGMT_TX_SEND` 串行处理 ≈200 命令/s。主机侧一切调参（并发/速率/A-MSDU）
+> 均已顶格。加 worker 并发收益封顶在固件深度 ~5，无意义。**唯一出路 = 七点九的数据面搬迁。**
+
+---
+
+## 七点九、Step 3 设计：AWDL 数据面搬迁（TCL）+ 我方 TX BA
+
+**目标**：把 AWDL 数据帧从"一命令一帧"的 mgmt 通道搬进数据面（TCL → 固件 TX 环形描述符），
+预期 2–4 倍以上（参照 RX 方向 5.46 MB/s 峰值与 Apple 栈 22 MB/s 的差距空间）。
+
+### 现状关键代码位置
+
+| 位置 | 作用 |
+| --- | --- |
+| `wlan_hdd_tx_rx.c:647` `hdd_hard_start_xmit_passthru()` | 分发点：bridge 返回 1=mgmt 路径、2=BUSY、**0=落入 `ucfg_dp_start_xmit()`（数据面 fallback 分支已存在）** |
+| `wma_opairshare_pas_mgmt.h:1066` `opairshare_bridge_worker()` | 现行 TX：组 A-MSDU 后经 `wmi_mgmt_params` 单命令提交 |
+| `wma_dev_if.c` | `WMI_VDEV_TYPE_WIFI_PASSTHRU → WLAN_PEER_NDP`（NDI 映射已就位） |
+| `wma_opairshare_awdl_ba.h` | 只处理**对端**发起的 ADDBA（iPhone TX 方向）；我方 TX 侧无块确认会话 |
+
+### 分阶段设计（每阶段独立可回滚：模块参数默认 0）
+
+**新增参数** `passthru_awdl_data_plane`（0=现状，1=数据面实验）。
+
+**3a — 数据帧改走 DP（不带 BA）**
+- 在 `opairshare_pas_mgmt_xmit()` 入口分类：AWDL action/同步帧仍走 mgmt 路径（保住发现能力），
+  QoS 数据帧改为返回 0 落入 `ucfg_dp_start_xmit()`；
+- 帧转换：剥 radiotap + 802.11 头，重建以太网头（dst=addr1、src=addr2），NDI vdev 的
+  DP 会做 802.3→802.11 QoS 重封装并**由固件分配 seq**；
+- 前置：对 iPhone MAC 在 pas vdev 上建 DP peer（WMI peer create，复用 NDI 映射；
+  peer 类型 NDP）——没有 peer，`dp_tx` 查不到 RA 直接丢帧；
+- 预期收益：TCL 描述符环吞吐远超 200 cmd/s，即便无 A-MPDU 逐帧 ACK 也应显著提速。
+
+**3b — 我方 ADDBA Request（启用 A-MPDU）**
+- 会话武装时对 TID 发 ADDBA Request，iPhone 回 Response 后 TCL 的 tid 队列开始聚合；
+- 已有 `passthru_awdl_tid` 诊断覆写参数，TID 选择直接复用其取值；
+- 与对端 ADDBA（RX 方向）并存不冲突，方向相反。
+
+**3c — 速率解耦**
+- 同步帧维持 mgmt 路径的固定 6 Mbps；数据帧让固件 rate adapt（当前 `phy=3` 固定速率
+  是 mgmt 路径的约束，数据面不受此限）。
+
+### 风险与未知（按优先级）
+
+1. **AWDL 可用窗口同步**：DP 不知道 16ms 窗口语义，固件是否会把帧缓存到 peer PS 缓冲、
+   等在信道时发？NDI 本身有省电缓冲语义，是最接近的既有机制，但**未验证**；
+2. iPhone 对重封装帧的接受度：QoS 头细节、addr3/addr4、seq 分配方式与 mosey 手工帧的差异；
+3. PAS vdev 的 TCL 使能与 NAN datapath 功能位（`wmi_service` 位需逐项确认）；
+4. 帧转换丢失 AWDL 特有字段（如有）导致对端静默丢弃。
+
+### 验证方案
+
+- 灰度：`passthru_awdl_data_plane=1` 仅影响数据帧，出问题 `=0` 免重启回落（insmod 参数；
+  运行时切回需重载驱动栈，走 `control.sh stop/start`）；
+- 指标：metwatch 继续跑，看 `wmi_prepare` 样本量（数据帧应大幅减少）、`agg` 计数停走、
+  `speed-history` 新记录的 avg/peak；
+- 对端观测：iPhone 侧无抓包条件，用传输完成率 + `status3`（重传/失败）代替；
+- **一次重启预算**：编译 → `ksud` 安装 → 重启验证，不在主力使用时段做。
+
+### 建议节奏
+
+独立分支开发（`padmini/step3-data-plane`），先做 3a 的最小闭环（分类 + 帧转换 + peer 建立），
+iPhone 能收到数据帧（哪怕速率没提升）就是里程碑；3b/3c 在 3a 稳定后推进。
+**不动主力发行包**，实验版单独打 zip。
+
+---
+
 ## 八、每次改动后的验证清单
 
 1. `status-snapshot.sh` 全屏过一遍，异常标志位为空、`disabled=0`
@@ -716,9 +815,9 @@ if [ "$foreground" = open ] || [ "$receive_eligible" = 1 ]; then
 
 ### P1 — 吞吐上限
 
-固定 TX 速率为 VHT-MCS3（约 52 Mbps PHY）。`passthru_awdl_nss=2` 已实测无收益（iPhone 侧 AWDL 是 1×1），
-`amsdu_max`/`amsdu_bytes` 也已到上限（5 / 7935）。要提高只能动固定速率，但**广播的 AWDL 同步帧用同一个
-速率**，改坏会直接毁掉发现能力，建议做法是把同步帧与数据帧的速率解耦。
+TX 瓶颈已归因收档（七点八）：固件 mgmt-tx 串行 ≈200 命令/s，调参全部顶格。
+出路是七点九的 Step 3（数据面搬迁 + 我方 TX BA），作为独立里程碑推进，
+不在主力设备上边用边改。
 
 ### P1 — `opairshare_target_fault` 阻塞拆除
 
