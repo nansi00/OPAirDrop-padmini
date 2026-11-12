@@ -158,6 +158,8 @@ provider_failures=0
 provider_ready=0
 receive_published=0
 receive_samples=10
+# [port-AA] consecutive close_session failures; see the close branch below
+close_failures=0
 # [port-O] rate limit for the Wi-Fi radio restore retry
 wifi_keep_hold=0
 # [port-M] rate limit for the autojoin re-assert (one app_process launch per hold)
@@ -355,12 +357,34 @@ while same_boot "$STATE/stack-boot" && [ ! -e "$STATE/disabled" ] &&
     else
         off_samples=$((off_samples+1))
         if [ "$off_samples" -ge 3 ] && [ -e "$STATE/ui-session" ]; then
-            if close_session; then provider_failures=0;provider_ready=0;receive_published=0
+            if close_session; then
+                provider_failures=0;provider_ready=0;receive_published=0;close_failures=0
             else
                 rc=$?
                 if [ "$rc" = 10 ];then off_samples=0
-                elif [ "$rc" != 9 ]; then
-                    echo "UI close uncertain rc=$rc; no driver reload"; exit "$rc"
+                elif [ "$rc" = 9 ]; then :
+                else
+                    # [port-AA] A failed close must not kill the session manager.
+                    # Exiting here left AirDrop impossible to re-arm and OPPO's
+                    # share UI unopenable until a reboot, because service.sh only
+                    # starts this script at boot -- that is the "had to reboot
+                    # after closing the sheet" symptom. Retry instead, and after
+                    # three consecutive failures force the share app out of the
+                    # way (it is the usual blocker for close_session's pidof gate)
+                    # before one recover-mode attempt.
+                    close_failures=$((close_failures+1))
+                    echo "UI close uncertain rc=$rc; attempt $close_failures; keeping supervisor alive"
+                    if [ "$close_failures" -ge 3 ]; then
+                        framework timeout 10 am force-stop "$PKG" || true
+                        if close_session recover; then
+                            provider_failures=0;provider_ready=0;receive_published=0
+                            echo 'UI_CLOSE_RECOVERED'
+                        else
+                            echo "UI_CLOSE_RECOVER_FAILED rc=$?; session left as-is"
+                        fi
+                        close_failures=0
+                    fi
+                    off_samples=0
                 fi
             fi
         fi
